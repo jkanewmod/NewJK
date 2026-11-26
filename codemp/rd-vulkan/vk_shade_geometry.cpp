@@ -2720,8 +2720,15 @@ void RB_StageIteratorGeneric( void )
 
 			// we want to be able to rip a hole in the thing being disintegrated,
 			// and by doing the depth-testing it avoids some kinds of artefacts, but will probably introduce others?
-			if ( backEnd.currentEntity->e.renderfx & RF_DISINTEGRATE1 )
+			if ( backEnd.currentEntity->e.renderfx & RF_DISINTEGRATE1 ) {
 				def.state_bits = GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA | GLS_DEPTHMASK_TRUE | GLS_ATEST_GE_C0;
+
+				// only the single-texture fragment shaders have the alpha test, so a collapsed
+				// multitexture stage would draw the burnt-away part instead of discarding it:
+				// draw its first bundle alone, keeping the env variant
+				if ( def.shader_type >= TYPE_MULTI_BEGIN && def.shader_type <= TYPE_GENERIC_END )
+					def.shader_type = (Vk_Shader_Type)( TYPE_SINGLE_TEXTURE + ( ( def.shader_type - TYPE_GENERIC_BEGIN ) & 1 ) );
+			}
 
 			// only force blend on the internal distortion shader
 			if ( tess.shader == tr.distortionShader )
