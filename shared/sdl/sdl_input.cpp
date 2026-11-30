@@ -465,6 +465,37 @@ static void IN_ActivateMouse( void )
 	mouseActive = qtrue;
 }
 
+// cursor in console pixels; qfalse in relative mouse mode, where there is no OS cursor
+qboolean IN_GetAbsoluteCursor( int *x, int *y )
+{
+	int ww, wh;
+
+	if ( mouseActive || !SDL_window )
+		return qfalse;
+
+	SDL_GetMouseState( x, y );
+	SDL_GetWindowSize( SDL_window, &ww, &wh );
+	if ( ww > 0 && wh > 0 ) {
+		*x = *x * CL_RealVidWidth() / ww;
+		*y = *y * CL_RealVidHeight() / wh;
+	}
+	return qtrue;
+}
+
+static SDL_Cursor *ibeamCursor;
+
+void IN_SetTextCursor( qboolean ibeam )
+{
+	if ( !SDL_WasInit( SDL_INIT_VIDEO ) )
+		return;
+	if ( ibeam && !ibeamCursor )
+		ibeamCursor = SDL_CreateSystemCursor( SDL_SYSTEM_CURSOR_IBEAM );
+	if ( ibeam && ibeamCursor )
+		SDL_SetCursor( ibeamCursor );
+	else
+		SDL_SetCursor( SDL_GetDefaultCursor() );
+}
+
 /*
 ===============
 IN_DeactivateMouse
@@ -954,10 +985,12 @@ static void IN_ProcessEvents( void )
 						Cvar_SetValue( "com_minimized", 0 );
 						break;
 					case SDL_WINDOWEVENT_FOCUS_LOST:
+						ConSel_FocusChanged( qfalse );
 						FixFocusLoss(cls.cgameStarted);
 						Cvar_SetValue("com_unfocused", 1);
 						break;
 					case SDL_WINDOWEVENT_FOCUS_GAINED:
+						ConSel_FocusChanged( qtrue );
 						Cvar_SetValue( "com_unfocused", 0 );
 						break;
 				}
@@ -1230,6 +1263,9 @@ void IN_Shutdown( void ) {
 	mouseAvailable = qfalse;
 
 	IN_ShutdownJoystick( );
+
+	// SDL frees all cursors when the video subsystem quits
+	ibeamCursor = NULL;
 
 	SDL_window = NULL;
 }

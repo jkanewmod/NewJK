@@ -804,6 +804,9 @@ Handles history and console scrollback
 ====================
 */
 void Console_Key( int key ) {
+	if ( ConSel_KeyDown( key ) )
+		return;
+
 	// ctrl-L clears screen
 	if ( keynames[key].lower == 'l' && kg.keys[A_CTRL].down ) {
 		Cbuf_AddText( "clear\n" );
@@ -1801,6 +1804,11 @@ void CL_KeyDownEvent( int key, unsigned time )
 
 	// escape is always handled special
 	if ( key == A_ESCAPE ) {
+		if ( ConSel_Active() ) {
+			ConSel_Cancel();
+			return;
+		}
+
 		if ( !shiftDown && ( Key_GetCatcher( ) & KEYCATCH_CONSOLE ) ) {
 			Con_ToggleConsole_f();
 			Key_ClearStates();
@@ -1882,6 +1890,8 @@ void CL_KeyUpEvent( int key, unsigned time )
 		kg.keyDownCount = 0;
 	}
 
+	ConSel_KeyUp( key );
+
 	// don't process key-up events for the console key
 	if ( key == A_CONSOLE || ( key == A_ESCAPE && kg.keys[A_SHIFT].down ) )
 		return;
@@ -1940,6 +1950,7 @@ Key_ClearStates
 ===================
 */
 void Key_ClearStates( void ) {
+	ConSel_Cancel();
 	kg.anykeydown = qfalse;
 
 	for ( int i=0; i<MAX_KEYS; i++ ) {

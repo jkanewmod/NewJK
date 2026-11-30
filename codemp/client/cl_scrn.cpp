@@ -249,6 +249,18 @@ void SCR_DrawSmallChar( int x, int y, int ch ) {
 						shader);
 }
 
+// console font at fractional position and size, for animated text
+void SCR_DrawSmallCharF( float x, float y, float w, float h, int ch ) {
+	int row, col;
+	float coef;
+	ch &= 255;
+	if ( ch == ' ' )
+		return;
+	qhandle_t shader = GetCharSetShader(false, cl_consoleFont->integer, !!(cl_consoleFontSize && cl_consoleFontSize->integer < SMALLCHAR_DEFAULT_WIDTH), ch, row, col, coef);
+	float frow = row * coef, fcol = col * coef;
+	re->DrawStretchPic( x * con.xadjust, y * con.yadjust, w * con.xadjust, h * con.yadjust, fcol, frow, fcol + coef * 0.5f, frow + coef, shader );
+}
+
 void SCR_DrawSmallChar_ConsoleNotify(int x, int y, int ch) {
 	int row, col;
 	float frow, fcol;

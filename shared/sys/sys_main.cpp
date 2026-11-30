@@ -26,6 +26,9 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include <sys/stat.h>
 #define __STDC_FORMAT_MACROS
 #include <inttypes.h>
+#if defined(__linux__) && !defined(DEDICATED)
+#include <dlfcn.h>
+#endif
 #include "qcommon/qcommon.h"
 #include "sys_local.h"
 #include "sys_loadlib.h"
@@ -115,6 +118,28 @@ char *Sys_GetClipboardData( void ) {
 
 	SDL_free( cbText );
 	return buf;
+#endif
+}
+
+/*
+==================
+Sys_SetClipboardData
+==================
+*/
+qboolean Sys_SetClipboardData( const char *text ) {
+#ifdef DEDICATED
+	return qfalse;
+#else
+	if ( SDL_SetClipboardText( text ) != 0 )
+		return qfalse;
+#if defined(__linux__)
+	// middle-click paste; looked up at runtime since the system SDL may predate 2.26
+	typedef int (SDLCALL *setPrimary_t)( const char * );
+	static setPrimary_t setPrimary = (setPrimary_t)dlsym( RTLD_DEFAULT, "SDL_SetPrimarySelectionText" );
+	if ( setPrimary )
+		setPrimary( text );
+#endif
+	return qtrue;
 #endif
 }
 

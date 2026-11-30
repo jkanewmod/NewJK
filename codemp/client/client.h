@@ -383,6 +383,8 @@ typedef struct console_s {
 	qboolean	initialized;
 
 	short	text[CON_TEXTSIZE];
+	byte	wrapped[CON_TEXTSIZE / 8];	// bit per row: started by a line wrap
+	byte	wrapSpace[CON_TEXTSIZE / 8];	// that wrap replaced a space
 	int		current;		// line where next message will be printed
 	int		x;				// offset in current line for next print
 	int		display;		// bottom of console displays this line
@@ -693,6 +695,35 @@ void Con_Top( void );
 void Con_Bottom( void );
 void Con_Close( void );
 
+typedef struct conLayout_s {
+	int		bottomRow;	// console row drawn at bottomY
+	int		bottomY;	// top of the bottom text row, in pixels
+	int		step;		// pixels between rows
+	int		rows;		// rows drawn, bottom up
+} conLayout_t;
+
+void Con_GetLayout( int lines, conLayout_t *l );
+int Con_RowWrap( int row );
+
+//
+// cl_consoleselect.cpp
+//
+qboolean ConSel_Active( void );
+void ConSel_Cancel( void );
+void ConSel_FocusChanged( qboolean focused );
+void ConSel_MouseDelta( int dx, int dy );
+qboolean ConSel_KeyDown( int key );
+void ConSel_KeyUp( int key );
+void ConSel_Frame( void );
+void ConSel_Update( int lines, const conLayout_t *l );
+void ConSel_DrawHighlight( const conLayout_t *l );
+qboolean ConSel_DrawCorner( int lines, const char *version, const char *rendererLine );
+void ConSel_DrawCursor( void );
+
+// sdl_input.cpp
+qboolean IN_GetAbsoluteCursor( int *x, int *y );
+void IN_SetTextCursor( qboolean ibeam );
+
 
 //
 // cl_scrn.c
@@ -716,6 +747,7 @@ void	SCR_DrawSmallStringExt( int x, int y, const char *string, float *setColor, 
 int		SCR_Strlen(const char *str);
 void	SCR_DrawSmallChar( int x, int y, int ch );
 void	SCR_DrawSmallChar_ConsoleNotify( int x, int y, int ch );
+void	SCR_DrawSmallCharF( float x, float y, float w, float h, int ch );
 
 
 //

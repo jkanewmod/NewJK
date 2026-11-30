@@ -36,6 +36,35 @@ int g_console_field_width = 78;
 
 console_t	con;
 
+static void Con_SetWrapped( byte *bits, int row, qboolean wrapped ) {
+	if ( wrapped )
+		bits[row >> 3] |= 1 << ( row & 7 );
+	else
+		bits[row >> 3] &= ~( 1 << ( row & 7 ) );
+}
+
+static qboolean Con_GetWrapped( const byte *bits, int row ) {
+	return (qboolean)( ( bits[row >> 3] >> ( row & 7 ) ) & 1 );
+}
+
+// 0 = row started by a newline, 1 = by a line wrap, 2 = by a line wrap at a space
+int Con_RowWrap( int row ) {
+	if ( row < 0 || row > con.current || con.current - row >= con.totallines )
+		return 0;
+	int i = row % con.totallines;
+	return Con_GetWrapped( con.wrapped, i ) ? 1 + Con_GetWrapped( con.wrapSpace, i ) : 0;
+}
+
+static void Con_Linefeed( qboolean skipnotify );
+
+// line wrap before printing at con.x
+static void Con_WrapLinefeed( qboolean skipnotify ) {
+	qboolean space = (qboolean)( con.x > 0 && ( con.text[( con.current % con.totallines ) * con.linewidth + con.x - 1] & 0xff ) == ' ' );
+	Con_Linefeed( skipnotify );
+	Con_SetWrapped( con.wrapped, con.current % con.totallines, qtrue );
+	Con_SetWrapped( con.wrapSpace, con.current % con.totallines, space );
+}
+
 cvar_t		*con_notifytime;
 cvar_t		*cl_consoleOpacity; // background alpha multiplier
 cvar_t		*cl_consoleHeight;
@@ -178,6 +207,9 @@ Con_Clear_f
 void Con_Clear_f (void) {
 	int		i;
 
+	ConSel_Cancel();
+	memset( con.wrapped, 0, sizeof( con.wrapped ) );
+	memset( con.wrapSpace, 0, sizeof( con.wrapSpace ) );
 	for ( i = 0 ; i < CON_TEXTSIZE ; i++ ) {
 		con.text[i] = (ColorIndex(COLOR_WHITE)<<8) | ' ';
 	}
@@ -308,12 +340,16 @@ void Con_CheckResize (void)
 	if (width == con.linewidth)
 		return;
 
+	ConSel_Cancel();
+
 
 	if (width < 1)			// video hasn't been initialized yet
 	{
 		con.xadjust = 1;
 		con.yadjust = 1;
 		width = DEFAULT_CONSOLE_WIDTH;
+		memset( con.wrapped, 0, sizeof( con.wrapped ) );
+		memset( con.wrapSpace, 0, sizeof( con.wrapSpace ) );
 		con.linewidth = width;
 		con.totallines = CON_TEXTSIZE / con.linewidth;
 		for(i=0; i<CON_TEXTSIZE; i++)
@@ -348,6 +384,13 @@ void Con_CheckResize (void)
 			numchars = con.linewidth;
 
 		Com_Memcpy (tbuf, con.text, CON_TEXTSIZE * sizeof(short));
+		byte *wbuf = (byte *)malloc( sizeof( con.wrapped ) + sizeof( con.wrapSpace ) );
+		if ( wbuf ) {
+			Com_Memcpy( wbuf, con.wrapped, sizeof( con.wrapped ) );
+			Com_Memcpy( wbuf + sizeof( con.wrapped ), con.wrapSpace, sizeof( con.wrapSpace ) );
+		}
+		memset( con.wrapped, 0, sizeof( con.wrapped ) );
+		memset( con.wrapSpace, 0, sizeof( con.wrapSpace ) );
 		for(i=0; i<CON_TEXTSIZE; i++)
 
 			con.text[i] = (ColorIndex(COLOR_WHITE)<<8) | ' ';
@@ -361,10 +404,16 @@ void Con_CheckResize (void)
 						tbuf[((con.current - i + oldtotallines) %
 							  oldtotallines) * oldwidth + j];
 			}
+			if ( wbuf ) {
+				int o = ( con.current - i + oldtotallines ) % oldtotallines;
+				Con_SetWrapped( con.wrapped, con.totallines - 1 - i, Con_GetWrapped( wbuf, o ) );
+				Con_SetWrapped( con.wrapSpace, con.totallines - 1 - i, Con_GetWrapped( wbuf + sizeof( con.wrapped ), o ) );
+			}
 		}
 
 		Con_ClearNotify ();
 		free(tbuf);
+		free(wbuf);
 	}
 
 	con.current = con.totallines - 1;
@@ -469,6 +518,8 @@ static void Con_Linefeed (qboolean skipnotify)
 	con.current++;
 	for(i=0; i<con.linewidth; i++)
 		con.text[(con.current%con.totallines)*con.linewidth+i] = (ColorIndex(COLOR_WHITE)<<8) | ' ';
+	Con_SetWrapped( con.wrapped, con.current % con.totallines, qfalse );
+	Con_SetWrapped( con.wrapSpace, con.current % con.totallines, qfalse );
 }
 
 /*
@@ -531,7 +582,7 @@ void CL_ConsolePrint( const char *txt) {
 
 		// word wrap
 		if (l != con.linewidth && (con.x + l >= con.linewidth) ) {
-			Con_Linefeed(skipnotify);
+			Con_WrapLinefeed(skipnotify);
 
 		}
 
@@ -550,7 +601,7 @@ void CL_ConsolePrint( const char *txt) {
 			con.text[y*con.linewidth+con.x] = (short) ((color << 8) | c);
 			con.x++;
 			if (con.x >= con.linewidth) {
-				Con_Linefeed(skipnotify);
+				Con_WrapLinefeed(skipnotify);
 			}
 			break;
 		}
@@ -959,6 +1010,29 @@ Con_DrawSolidConsole
 Draws the console with the solid background
 ================
 */
+void Con_GetLayout( int lines, conLayout_t *l ) {
+	l->rows = (lines-SMALLCHAR_WIDTH)/SMALLCHAR_WIDTH;		// rows of text to draw
+	l->bottomY = lines - (SMALLCHAR_HEIGHT*3);
+	if (con.display != con.current) {	// a row for the backscroll arrows
+		l->bottomY -= SMALLCHAR_HEIGHT;
+		l->rows--;
+	}
+	l->bottomRow = con.display;
+	if ( con.x == 0 ) {
+		l->bottomRow--;
+	}
+
+	l->step = SMALLCHAR_HEIGHT;
+	if (re->Language_IsAsian())
+	{
+		static int iFontIndexForAsian = 0;
+		if (!iFontIndexForAsian)
+			iFontIndexForAsian = re->RegisterFont("ocr_a");
+		// for asian spacing, since we don't want glyphs to touch
+		l->step = (1.3/con.yadjust) * re->Font_HeightPixels(iFontIndexForAsian, 0.75f*con.yadjust);
+	}
+}
+
 void Con_DrawSolidConsole( float frac ) {
 	int				i, x, y;
 	int				rows;
@@ -1001,13 +1075,6 @@ void Con_DrawSolidConsole( float frac ) {
 		Q_strncpyz(version, va("NewJK version %s", NEWJK_VERSION), sizeof(version));
 		len = strlen(version);
 	}
-	i = len;
-
-	for (x=0 ; x<i ; x++) {
-		// real window width, not the render-scaled target
-		SCR_DrawSmallChar( CL_RealVidWidth() - ( i - x + 1 ) * SMALLCHAR_WIDTH,
-			(lines-(SMALLCHAR_HEIGHT+SMALLCHAR_HEIGHT/2)) - SMALLCHAR_HEIGHT, version[x] );
-	}
 
 	// second line under the version string, naming the active renderer; built once and cached
 	static char rendererLine[MAX_STRING_CHARS] = { 0 };
@@ -1025,12 +1092,22 @@ void Con_DrawSolidConsole( float frac ) {
 		Q_strncpyz(rendererLine, va("%s Renderer", rendererLabel), sizeof(rendererLine));
 		rendererLen = strlen(rendererLine);
 	}
-	i = rendererLen;
 
-	for (x=0 ; x<i ; x++) {
-		// real window width, not the render-scaled target
-		SCR_DrawSmallChar( CL_RealVidWidth() - ( i - x + 1 ) * SMALLCHAR_WIDTH,
-			(lines-(SMALLCHAR_HEIGHT+SMALLCHAR_HEIGHT/2)), rendererLine[x] );
+	if ( !ConSel_DrawCorner( lines, version, rendererLine ) ) {
+		re->SetColor( console_color );
+		i = len;
+		for (x=0 ; x<i ; x++) {
+			// real window width, not the render-scaled target
+			SCR_DrawSmallChar( CL_RealVidWidth() - ( i - x + 1 ) * SMALLCHAR_WIDTH,
+				(lines-(SMALLCHAR_HEIGHT+SMALLCHAR_HEIGHT/2)) - SMALLCHAR_HEIGHT, version[x] );
+		}
+
+		i = rendererLen;
+		for (x=0 ; x<i ; x++) {
+			// real window width, not the render-scaled target
+			SCR_DrawSmallChar( CL_RealVidWidth() - ( i - x + 1 ) * SMALLCHAR_WIDTH,
+				(lines-(SMALLCHAR_HEIGHT+SMALLCHAR_HEIGHT/2)), rendererLine[x] );
+		}
 	}
 
 	// draw the input prompt, user text, and cursor if desired
@@ -1038,9 +1115,11 @@ void Con_DrawSolidConsole( float frac ) {
 
 	// draw the text
 	con.vislines = lines;
-	rows = (lines-SMALLCHAR_WIDTH)/SMALLCHAR_WIDTH;		// rows of text to draw
 
-	y = lines - (SMALLCHAR_HEIGHT*3);
+	conLayout_t layout;
+	Con_GetLayout( lines, &layout );
+	ConSel_Update( lines, &layout );
+	Con_GetLayout( lines, &layout );	// auto-scroll may have moved it
 
 	// draw from the bottom up
 	if (con.display != con.current)
@@ -1048,30 +1127,24 @@ void Con_DrawSolidConsole( float frac ) {
 	// draw arrows to show the buffer is backscrolled
 		re->SetColor(g_color_table[ColorIndex(COLOR_RED)]);
 		for (x=0 ; x<con.linewidth ; x+=4)
-			SCR_DrawSmallChar( (int) (con.xadjust + (x+1)*SMALLCHAR_WIDTH), y, '^' );
-		y -= SMALLCHAR_HEIGHT;
-		rows--;
+			SCR_DrawSmallChar( (int) (con.xadjust + (x+1)*SMALLCHAR_WIDTH), layout.bottomY + SMALLCHAR_HEIGHT, '^' );
 	}
 
-	row = con.display;
+	ConSel_DrawHighlight( &layout );
 
-	if ( con.x == 0 ) {
-		row--;
-	}
+	rows = layout.rows;
+	y = layout.bottomY;
+	row = layout.bottomRow;
 
 	currentColor = 7;
 	re->SetColor( g_color_table[currentColor] );
 
 	static int iFontIndexForAsian = 0;
 	const float fFontScaleForAsian = 0.75f*con.yadjust;
-	int iPixelHeightToAdvance = SMALLCHAR_HEIGHT;
-	if (re->Language_IsAsian())
+	int iPixelHeightToAdvance = layout.step;
+	if (re->Language_IsAsian() && !iFontIndexForAsian)
 	{
-		if (!iFontIndexForAsian)
-		{
-			iFontIndexForAsian = re->RegisterFont("ocr_a");
-		}
-		iPixelHeightToAdvance = (1.3/con.yadjust) * re->Font_HeightPixels(iFontIndexForAsian, fFontScaleForAsian);	// for asian spacing, since we don't want glyphs to touch.
+		iFontIndexForAsian = re->RegisterFont("ocr_a");
 	}
 
 	for (i=0 ; i<rows ; i++, y -= iPixelHeightToAdvance, row--)
@@ -1118,6 +1191,7 @@ void Con_DrawSolidConsole( float frac ) {
 		}
 	}
 
+	ConSel_DrawCursor();
 	re->SetColor( NULL );
 }
 
@@ -1160,6 +1234,8 @@ Scroll it up or down
 ==================
 */
 void Con_RunConsole (void) {
+	ConSel_Frame();
+
 	float distance = Q_isanumber(cl_consoleHeight->string) ? Com_Clamp(0.1f, 1.0f, cl_consoleHeight->value) : 0.5f;
 
 	// decide on the destination height of the console
