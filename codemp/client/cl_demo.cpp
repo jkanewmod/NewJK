@@ -662,9 +662,10 @@ void CL_PlayDemo_f( void ) {
 		FS_FCloseFile(f);
 	}
 
-	// make sure a local server is killed
+	// make sure a local server is killed, now: a deferred kill would clear the clip map the demo loads below
 	// 2 means don't force disconnect of local client
 	Cvar_Set("sv_killserver", "2");
+	SV_Frame( 0 );
 
 	CL_Disconnect(qtrue);
 
