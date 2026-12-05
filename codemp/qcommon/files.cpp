@@ -1491,6 +1491,12 @@ separate file or a ZIP file.
 */
 extern qboolean		com_fullyInitialized;
 
+// generated player skins and their textures
+static qboolean FS_IsGeneratedSkin( const char *filename ) {
+	return (qboolean)( !Q_stricmpn( filename, "models/players/_truehitbox/model_", 33 )
+		|| !Q_stricmpn( filename, "models/players/_truehitbox/skins/", 33 ) );
+}
+
 long FS_FOpenFileRead( const char *filename, fileHandle_t *file, qboolean uniqueFILE ) {
 	searchpath_t	*search;
 	char			*netpath;
@@ -1704,7 +1710,8 @@ long FS_FOpenFileRead( const char *filename, fileHandle_t *file, qboolean unique
 					    !FS_IsExt( filename, ".menu", l ) &&		// menu files
 					    !FS_IsExt( filename, ".game", l ) &&		// menu files
 					    !FS_IsExt( filename, ".dat", l ) &&		// for journal files
-					    !FS_IsDemoExt( filename, l ) ) {			// demos
+					    !FS_IsDemoExt( filename, l ) &&			// demos
+					    !FS_IsGeneratedSkin( filename ) ) {
 						continue;
 					}
 				}
@@ -1726,7 +1733,8 @@ long FS_FOpenFileRead( const char *filename, fileHandle_t *file, qboolean unique
 					!FS_IsExt( filename, ".menu", l ) &&		// menu files
 					!FS_IsExt( filename, ".game", l ) &&		// menu files
 					!FS_IsExt( filename, ".dat", l ) &&		// for journal files
-					!FS_IsDemoExt( filename, l ) ) {			// demos
+					!FS_IsDemoExt( filename, l ) &&			// demos
+					!FS_IsGeneratedSkin( filename ) ) {
 					fs_fakeChkSum = Q_flrand(0.0f, 1.0f);
 				}
 #ifdef _WIN32
