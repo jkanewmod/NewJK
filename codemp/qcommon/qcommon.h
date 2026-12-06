@@ -1062,6 +1062,7 @@ const node_t	*MSG_HuffDecodeTree( void );
 int		MSG_EntityFieldLayout( int *bitsOut, int maxFields, int *floatIntBitsOut );
 int		MSG_PlayerFieldLayout( int table, int *bitsOut, int maxFields, const char *fieldName, int *fieldIndexOut );
 int		MSG_EntityFieldIndex( const char *fieldName );
+int		MSG_FieldOffsets( int table, int *offsetsOut, int *bitsOut, int maxFields );
 
 extern huffman_t clientHuffTables;
 

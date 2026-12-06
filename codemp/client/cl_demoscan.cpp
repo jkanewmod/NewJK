@@ -5,6 +5,7 @@
 #include "client.h"
 #include "cgame/cg_demoscan.h"
 #include "cl_demoraw.h"
+#include "cl_demopack.h"
 
 #include <SDL_thread.h>
 #include <SDL_mutex.h>
@@ -42,6 +43,12 @@ typedef struct dsJob_s {
 	demoScanRequest_t		req;
 	demoScanResultHeader_t	hdr;
 	byte					*blob;
+	// DEMOSCAN_MODE_COMPACT
+	dpLayout_t				*packLayout;
+	dpPrepared_t			*prep;
+	char					*tmpPath;
+	qboolean				tmpLive;		// tmpPath exists and is ours to remove
+	qboolean				commit;
 } dsJob_t;
 
 static SDL_mutex	*dsMutex;
@@ -1216,6 +1223,15 @@ static void DS_FreeJob( dsJob_t *job ) {
 		dsSuspendedJob = NULL;
 		dsSuspendedScan = NULL;
 	}
+	if ( job->tmpLive ) {
+		remove( job->tmpPath );
+	}
+	if ( job->packLayout ) {
+		DP_FreeLayout( job->packLayout );
+	}
+	free( job->packLayout );
+	free( job->prep );
+	free( job->tmpPath );
 	free( job->osPath );
 	free( job->blob );
 	free( job );
@@ -1252,6 +1268,85 @@ static dsJob_t *DS_PickJob( void ) {
 		}
 	}
 	return best;
+}
+
+static int DS_CompactPoll( void *ctx ) {
+	dsJob_t *job = (dsJob_t *)ctx;
+
+	if ( SDL_AtomicGet( &dsPaused ) ) {
+		SDL_LockMutex( dsMutex );
+		while ( SDL_AtomicGet( &dsPaused ) && !SDL_AtomicGet( &job->abort ) && !SDL_AtomicGet( &dsQuit ) ) {
+			SDL_CondWait( dsCond, dsMutex );
+		}
+		SDL_UnlockMutex( dsMutex );
+	}
+	return SDL_AtomicGet( &job->abort ) || SDL_AtomicGet( &dsQuit );
+}
+
+static void DS_CompactJob( dsJob_t *job, byte *scratch ) {
+	demoScanResultHeader_t	*hdr = &job->hdr;
+	int						r;
+
+	if ( job->commit ) {
+		r = DP_CommitCompact( job->osPath, job->tmpPath, job->prep );
+		job->tmpLive = qfalse;
+		hdr->flags &= ~DEMOSCAN_FLAG_READY;
+		if ( r == DPC_OK ) {
+			hdr->flags |= DEMOSCAN_FLAG_REPLACED;
+		} else {
+			hdr->status = r == DPC_CHANGED ? DEMOSCAN_BUSY : DEMOSCAN_IOERROR;
+		}
+		return;
+	}
+
+	memset( hdr, 0, sizeof( *hdr ) );
+	hdr->recorderClientNum = -1;
+	{
+		FILE *f = fopen( job->osPath, "rb" );
+
+		if ( !f ) {
+			hdr->status = DEMOSCAN_NOTFOUND;
+			return;
+		}
+		fseek( f, 0, SEEK_END );
+		hdr->fileSize = (int)ftell( f );
+		fseek( f, 0, SEEK_SET );
+		DS_HashFile( f, hdr->fileSize, hdr, scratch );
+		fclose( f );
+	}
+	job->tmpLive = qtrue;
+	r = DP_PrepareCompact( job->packLayout, job->osPath, job->tmpPath, job->prep, DS_CompactPoll, job );
+	if ( r != DPC_OK ) {
+		job->tmpLive = qfalse;
+		hdr->status = r == DPC_NOGAIN ? DEMOSCAN_NOGAIN : r == DPC_VERIFY ? DEMOSCAN_VERIFYFAIL : r == DPC_CHANGED ? DEMOSCAN_BUSY
+			: r == DPC_CANCELED ? DEMOSCAN_ABORTED : DEMOSCAN_IOERROR;
+		return;
+	}
+	if ( job->prep->oldSize != hdr->fileSize ) {
+		remove( job->tmpPath );
+		job->tmpLive = qfalse;
+		hdr->status = DEMOSCAN_BUSY;
+		return;
+	}
+	{
+		demoScanResultHeader_t	nh;
+		FILE					*f = fopen( job->tmpPath, "rb" );
+
+		if ( !f ) {
+			job->tmpLive = qfalse;
+			hdr->status = DEMOSCAN_IOERROR;
+			return;
+		}
+		DS_HashFile( f, (int)job->prep->newSize, &nh, scratch );
+		fclose( f );
+		hdr->newSize = (int)job->prep->newSize;
+		hdr->newHashLo = nh.hashLo;
+		hdr->newHashHi = nh.hashHi;
+	}
+	hdr->fileTime = (int)job->prep->mtimeSec;
+	hdr->numRecords = job->prep->stats.records;
+	hdr->flags = DEMOSCAN_FLAG_READY;
+	hdr->status = DEMOSCAN_OK;
 }
 
 static int DS_WorkerMain( void *unused ) {
@@ -1298,7 +1393,12 @@ static int DS_WorkerMain( void *unused ) {
 		dsRunning = job;
 		SDL_UnlockMutex( dsMutex );
 
-		holding = DS_ScanFile( job, scan, recordBuf, resume );
+		if ( job->req.mode == DEMOSCAN_MODE_COMPACT ) {
+			DS_CompactJob( job, recordBuf );
+			holding = qfalse;
+		} else {
+			holding = DS_ScanFile( job, scan, recordBuf, resume );
+		}
 
 		SDL_LockMutex( dsMutex );
 		dsRunning = NULL;
@@ -1497,6 +1597,58 @@ static qboolean DS_ResolvePath( const char *demoPath, char *out, int outSize ) {
 	return FS_ResolveDirFile( qpath, out, outSize );	// the same directory the demo command finds first
 }
 
+// the file a recording is writing or playback is reading
+static qboolean DS_InUse( const char *osPath ) {
+	char	qpath[MAX_OSPATH], other[MAX_OSPATH];
+	int		i;
+
+	if ( !clc.demorecording && !clc.demoplaying ) {
+		return qfalse;
+	}
+	for ( i = 0; i < 2; i++ ) {
+		Com_sprintf( qpath, sizeof( qpath ), i ? "demos/%s.dm_26" : "demos/%s", clc.demoName );
+		if ( FS_ResolveDirFile( qpath, other, sizeof( other ) ) && !Q_stricmp( other, osPath ) ) {
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
+// new files a crash left behind, once per folder: before the first job there has made one
+static void DS_SweepTemps( const char *osPath ) {
+	static char	swept[64][MAX_OSPATH];
+	static int	numSwept;
+	char		dir[MAX_OSPATH];
+	char		**files;
+	char		*slash;
+	int			i, n = 0;
+
+	Q_strncpyz( dir, osPath, sizeof( dir ) );
+	slash = strrchr( dir, '/' );
+#ifdef _WIN32
+	if ( strrchr( dir, '\\' ) > slash ) {
+		slash = strrchr( dir, '\\' );
+	}
+#endif
+	if ( !slash ) {
+		return;
+	}
+	*slash = '\0';
+	for ( i = 0; i < numSwept; i++ ) {
+		if ( !strcmp( swept[i], dir ) ) {
+			return;
+		}
+	}
+	if ( numSwept < 64 ) {
+		Q_strncpyz( swept[numSwept++], dir, sizeof( swept[0] ) );
+	}
+	files = Sys_ListFiles( dir, ".dptmp", NULL, &n, qfalse );
+	for ( i = 0; i < n; i++ ) {
+		remove( va( "%s/%s", dir, files[i] ) );
+	}
+	Sys_FreeFileList( files );
+}
+
 int CL_DemoScan_Submit( const char *demoPath, const demoScanRequest_t *req ) {
 	char	osPath[MAX_OSPATH];
 	dsJob_t	*job, **tail;
@@ -1518,6 +1670,19 @@ int CL_DemoScan_Submit( const char *demoPath, const demoScanRequest_t *req ) {
 	memcpy( job->osPath, osPath, n );
 	job->req = *req;
 	job->priority = req->priority;
+	if ( req->mode == DEMOSCAN_MODE_COMPACT ) {
+		job->priority = DEMOSCAN_PRIO_IDLE;
+		job->req.priority = DEMOSCAN_PRIO_IDLE;
+		job->packLayout = (dpLayout_t *)calloc( 1, sizeof( dpLayout_t ) );
+		job->prep = (dpPrepared_t *)calloc( 1, sizeof( dpPrepared_t ) );
+		job->tmpPath = (char *)malloc( n + 8 );
+		if ( !job->packLayout || !job->prep || !job->tmpPath || DS_InUse( osPath ) || !CL_DemoPack_FillLayout( job->packLayout ) ) {
+			DS_FreeJob( job );
+			return 0;
+		}
+		Com_sprintf( job->tmpPath, (int)n + 8, "%s.dptmp", osPath );
+		DS_SweepTemps( osPath );
+	}
 	job->state = DSJ_QUEUED;
 	SDL_AtomicSet( &job->abort, 0 );
 
@@ -1567,15 +1732,21 @@ int CL_DemoScan_Poll( demoScanResultHeader_t *out, int max ) {
 	dsJob_t	*job;
 	int		n = 0;
 
+	const qboolean compact = (qboolean)( ( max & DEMOSCAN_POLL_COMPACT ) != 0 );
+
+	max &= ~DEMOSCAN_POLL_COMPACT;
 	if ( !dsReady || !out || max <= 0 ) {
 		return 0;
 	}
 	SDL_LockMutex( dsMutex );
 	for ( job = dsJobs; job && n < max; job = job->next ) {
-		if ( job->state == DSJ_DONE && !job->reported ) {
+		if ( job->state == DSJ_DONE && !job->reported && compact == (qboolean)( job->req.mode == DEMOSCAN_MODE_COMPACT ) ) {
 			job->reported = qtrue;
 			job->hdr.jobId = job->id;
 			job->hdr.mode = job->req.mode;
+			if ( compact && job->hdr.status == DEMOSCAN_VERIFYFAIL ) {
+				Com_Printf( S_COLOR_YELLOW "demo compact: %s kept as it is (%s)\n", job->osPath, job->prep->reason );
+			}
 			out[n++] = job->hdr;
 		}
 	}
@@ -1680,6 +1851,21 @@ int CL_DemoScan_Control( int op, int jobId, int value ) {
 				DS_AbortRunning( qtrue );
 			}
 			result = 1;
+		} else if ( job && op == DEMOSCAN_OP_COMMIT ) {
+			if ( job->state == DSJ_DONE && job->tmpLive && ( job->hdr.flags & DEMOSCAN_FLAG_READY ) ) {
+				if ( value && !DS_InUse( job->osPath ) ) {
+					job->commit = qtrue;
+					job->reported = qfalse;
+					job->state = DSJ_QUEUED;
+					SDL_CondSignal( dsCond );
+					result = 1;
+				} else {
+					remove( job->tmpPath );
+					job->tmpLive = qfalse;
+					job->hdr.flags &= ~DEMOSCAN_FLAG_READY;
+					job->hdr.status = value ? DEMOSCAN_BUSY : DEMOSCAN_ABORTED;
+				}
+			}
 		} else if ( job && op == DEMOSCAN_OP_CANCEL ) {
 			if ( job == dsRunning ) {
 				job->cancelled = qtrue;

@@ -3158,6 +3158,42 @@ int MSG_EntityFieldIndex( const char *fieldName ) {
 	return -1;
 }
 
+// table 0: entity state, 1..3: player state (normal, pilot, vehicle)
+int MSG_FieldOffsets( int table, int *offsetsOut, int *bitsOut, int maxFields ) {
+	netField_t	*fields;
+	int			i, numFields;
+	byte		scratch[8];
+	msg_t		msg;
+
+	MSG_Init( &msg, scratch, sizeof( scratch ) );
+
+	if ( table == 0 ) {
+		fields = entityStateFields;
+		numFields = (int)ARRAY_LEN( entityStateFields );
+	} else
+#ifdef _OPTIMIZED_VEHICLE_NETWORKING
+	if ( table == 2 ) {
+		fields = pilotPlayerStateFields;
+		numFields = (int)ARRAY_LEN( pilotPlayerStateFields );
+	} else if ( table == 3 ) {
+		fields = vehPlayerStateFields;
+		numFields = (int)ARRAY_LEN( vehPlayerStateFields );
+	} else
+#endif
+	{
+		fields = playerStateFields;
+		numFields = (int)ARRAY_LEN( playerStateFields );
+	}
+	if ( numFields > maxFields ) {
+		return 0;
+	}
+	for ( i = 0; i < numFields; i++ ) {
+		offsetsOut[i] = (int)fields[i].offset;
+		bitsOut[i] = fields[i].bits;
+	}
+	return numFields;
+}
+
 void MSG_shutdownHuffman()
 {
 #ifdef _NEWHUFFTABLE_

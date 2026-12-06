@@ -229,18 +229,8 @@ Dumps the current net message, prefixed by the length
 ====================
 */
 void CL_WriteDemoMessage ( msg_t *msg, int headerBytes ) {
-	int		len, swlen;
-
-	// write the packet sequence
-	len = clc.serverMessageSequence;
-	swlen = LittleLong( len );
-	FS_Write (&swlen, 4, clc.demofile);
-
 	// skip the packet sequencing information
-	len = msg->cursize - headerBytes;
-	swlen = LittleLong(len);
-	FS_Write (&swlen, 4, clc.demofile);
-	FS_Write ( msg->data + headerBytes, len, clc.demofile );
+	CL_DemoPack_Write( clc.serverMessageSequence, msg->data + headerBytes, msg->cursize - headerBytes, qfalse );
 }
 
 
@@ -266,6 +256,7 @@ void CL_StopRecord_f( void ) {
 	clc.demofile = 0;
 	clc.demorecording = qfalse;
 	clc.spDemoRecording = qfalse;
+	CL_DemoPack_RecordStop();
 }
 
 /*
@@ -375,7 +366,7 @@ void CL_Record_f( void ) {
 	MSG_WriteLong( &buf, clc.reliableSequence );
 
 	MSG_WriteByte (&buf, svc_gamestate);
-	MSG_WriteLong (&buf, clc.serverCommandSequence );
+	MSG_WriteLong (&buf, CL_DemoPack_RecordStart() );
 
 	// configstrings
 	for ( i = 0 ; i < MAX_CONFIGSTRINGS ; i++ ) {
@@ -415,12 +406,7 @@ void CL_Record_f( void ) {
 	MSG_WriteByte( &buf, svc_EOF );
 
 	// write it to the demo file
-	len = LittleLong( clc.serverMessageSequence - 1 );
-	FS_Write (&len, 4, clc.demofile);
-
-	len = LittleLong (buf.cursize);
-	FS_Write (&len, 4, clc.demofile);
-	FS_Write (buf.data, buf.cursize, clc.demofile);
+	CL_DemoPack_Write( clc.serverMessageSequence - 1, buf.data, buf.cursize, qtrue );
 
 	// the rest of the demo file will be copied from net messages
 }
@@ -3078,6 +3064,7 @@ void CL_Init( void ) {
 	cl_enableTimeNudge = Cvar_Get("cl_enableTimeNudge", "1", CVAR_ROM | CVAR_INTERNAL);
 	cl_demoTimeFrac = Cvar_Get("cl_demoTimeFrac", "0", CVAR_ROM | CVAR_INTERNAL);
 	CL_DemoScan_Init();
+	cl_demoCompact = Cvar_Get( "cl_demoCompact", "1", CVAR_TEMP, "Record demos compactly: each server command once, each snapshot against the one before" );
 #ifdef _DEBUG
 	cl_demoKeyframeMB = Cvar_Get("cl_demoKeyframeMB", va( "%d", DEMOKF_BUDGET_MB ), CVAR_TEMP, "Demo seek index megabytes; 0 disables it");
 #endif

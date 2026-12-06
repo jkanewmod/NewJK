@@ -5,6 +5,15 @@
 #define DEMOSCAN_MODE_HEADER		0	// the first gamestate and the first snapshot: what map, who, when
 #define DEMOSCAN_MODE_FULL			1	// the whole file: its commands and configstrings, none of what its snapshots hold
 #define DEMOSCAN_MODE_DEEP			2	// the whole file with every snapshot decoded, for what only entities say. several times the work.
+/*
+rewrite the file compactly: every command once, every snapshot a delta from the one before it. Nothing
+a reader gets out of the file changes. The worker writes the new file beside the old one and checks
+it; the job then finishes with DEMOSCAN_FLAG_READY and waits. DEMOSCAN_OP_COMMIT puts the new file
+in place (the job runs again and finishes with DEMOSCAN_FLAG_REPLACED) or drops it. The file's
+identity hash changes: newHashLo/Hi is what it will be. Its time is kept.
+*/
+#define DEMOSCAN_MODE_COMPACT		3
+#define DEMOSCAN_POLL_COMPACT		0x10000	// in POLL's max: the COMPACT jobs, which a plain POLL leaves alone
 
 #define DEMOSCAN_PRIO_IDLE			0
 #define DEMOSCAN_PRIO_VISIBLE		1
@@ -66,11 +75,16 @@ typedef struct demoScanRequest_s {
 #define DEMOSCAN_IOERROR			2
 #define DEMOSCAN_BADFORMAT			3	// no gamestate where a demo has one
 #define DEMOSCAN_ABORTED			4
+#define DEMOSCAN_NOGAIN				5	// COMPACT: already compact
+#define DEMOSCAN_VERIFYFAIL			6	// COMPACT: the rewrite did not read back the same; the file is untouched
+#define DEMOSCAN_BUSY				7	// COMPACT: the file is being written or played, or changed meanwhile
 
 #define DEMOSCAN_FLAG_TRUNCATED		0x1	// records were dropped for room
 #define DEMOSCAN_FLAG_CLEAN_END		0x2	// the file ends with its end marker rather than mid-record
 #define DEMOSCAN_FLAG_NO_RECORDER	0x4	// recorderClientNum could not be read
 #define DEMOSCAN_FLAG_UNCHANGED		0x8	// DEMOSCAN_REQ_IFCHANGED: nothing was read
+#define DEMOSCAN_FLAG_READY			0x10	// COMPACT: checked and waiting for DEMOSCAN_OP_COMMIT
+#define DEMOSCAN_FLAG_REPLACED		0x20	// COMPACT: the file is the compact one now
 
 typedef struct demoScanResultHeader_s {
 	int			jobId;
@@ -88,6 +102,8 @@ typedef struct demoScanResultHeader_s {
 	int			blobBytes;				// what FETCH will copy
 	int			numSnapshots;			// DEEP: snapshots decoded
 	int			numBadSnapshots;		// DEEP: snapshots that did not end where a snapshot ends. anything but 0 means the decode cannot be trusted
+	int			newSize;				// COMPACT
+	unsigned	newHashLo, newHashHi;
 } demoScanResultHeader_t;
 
 // 1 is retired
@@ -126,3 +142,4 @@ typedef struct demoScanEvent_s {
 #define DEMOSCAN_OP_CANCELALL		2
 #define DEMOSCAN_OP_PENDING			3	// -> jobs not yet finished
 #define DEMOSCAN_OP_PAUSE			4	// ( 0, 1|0 ): the worker parks between records until unpaused; whoever asked for jobs is busy
+#define DEMOSCAN_OP_COMMIT			5	// ( jobId, 1|0 ): a READY job replaces the file, or gives up its new file -> 1 accepted

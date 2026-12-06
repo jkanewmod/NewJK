@@ -609,6 +609,13 @@ int  CL_DemoScan_Poll( struct demoScanResultHeader_s *out, int max );
 int  CL_DemoScan_Fetch( int jobId, void *buf, int bufSize );
 int  CL_DemoScan_Control( int op, int jobId, int value );
 void CL_DemoScan_RefreshLayout( void );
+
+// cl_demopack_rec.cpp
+extern cvar_t *cl_demoCompact;
+int  CL_DemoPack_RecordStart( void );
+void CL_DemoPack_RecordStop( void );
+qboolean CL_DemoPack_FillLayout( struct dpLayout_s *L );
+void CL_DemoPack_Write( int seq, const byte *data, int len, qboolean gamestateRecord );
 #ifdef DEMO_DEBUG
 int  CL_DemoScan_WaitJob( int jobId, demoScanResultHeader_t *out, int tries );
 #endif
