@@ -30,6 +30,7 @@ ____________________________________________________________________________*/
 
 ******************************************************************/
 
+#include "mp3tls.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <float.h>
@@ -84,7 +85,7 @@ int L3table_init()
    double tmp;
    PAIR *csa;
 
-   static int iOnceOnly = 0;
+   static MP3_TLS int iOnceOnly = 0;
 
    	if (!iOnceOnly++)
 	{
@@ -168,7 +169,7 @@ void hwin_init()
    double pi;
    ARRAY36 *win;
 
-   static int iOnceOnly = 0;
+   static MP3_TLS int iOnceOnly = 0;
 
    if (!iOnceOnly++)
    {
@@ -235,7 +236,7 @@ void imdct_init()
    float *v, *v2, *coef87;
    ARRAY4 *coef;
 
-   static int iOnceOnly = 0;
+   static MP3_TLS int iOnceOnly = 0;
 
    if (!iOnceOnly++)
    {
@@ -299,7 +300,7 @@ void msis_init()
    double t;
    ARRAY8_2 *lr;
 
-   static int iOnceOnly = 0;
+   static MP3_TLS int iOnceOnly = 0;
 
    if (!iOnceOnly++)
    {
@@ -350,7 +351,7 @@ void msis_init_MPEG2()
    int intensity_scale, ms_mode, sf, sflen;
    float ms_factor[2];
 
-   static int iOnceOnly = 0;
+   static MP3_TLS int iOnceOnly = 0;
 
    if (!iOnceOnly++)
    {

@@ -45,6 +45,7 @@ PFN_vkGetDeviceProcAddr							qvkGetDeviceProcAddr;
 PFN_vkGetPhysicalDeviceFeatures					qvkGetPhysicalDeviceFeatures;
 PFN_vkGetPhysicalDeviceFormatProperties			qvkGetPhysicalDeviceFormatProperties;
 PFN_vkGetPhysicalDeviceMemoryProperties			qvkGetPhysicalDeviceMemoryProperties;
+PFN_vkGetPhysicalDeviceMemoryProperties2KHR		qvkGetPhysicalDeviceMemoryProperties2KHR;
 PFN_vkGetPhysicalDeviceProperties				qvkGetPhysicalDeviceProperties;
 PFN_vkGetPhysicalDeviceQueueFamilyProperties	qvkGetPhysicalDeviceQueueFamilyProperties;
 
@@ -166,6 +167,8 @@ static char *Q_stradd( char *dst, const char *src )
     return dst;
 }
 
+static qboolean s_instanceProperties2;	// VK_KHR_get_physical_device_properties2 enabled on the instance
+
 static qboolean vk_used_instance_extension( const char *ext )
 {
     const char *u;
@@ -236,6 +239,7 @@ static void vk_create_instance( void )
 	flags = 0;
     count = 0;
     extension_count = 0;
+	s_instanceProperties2 = qfalse;
 
     VK_CHECK(qvkEnumerateInstanceExtensionProperties(NULL, &count, NULL));
     assert(count > 0);
@@ -281,6 +285,9 @@ static void vk_create_instance( void )
         }
 
         extension_names[extension_count++] = ext;
+		if ( Q_stricmp( ext, VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME ) == 0 ) {
+			s_instanceProperties2 = qtrue;
+		}
 
 
 		if ( Q_stricmp( ext, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME ) == 0 ) {
@@ -593,7 +600,7 @@ static qboolean vk_create_device( VkPhysicalDevice physical_device, int device_i
 	// create VkDevice
 	{
 		char *str;
-		const char *device_extension_list[9];
+		const char *device_extension_list[10];
 		uint32_t device_extension_count;
 		const char *ext, *end;
 		const float priority = 1.0;
@@ -608,6 +615,7 @@ static qboolean vk_create_device( VkPhysicalDevice physical_device, int device_i
 		qboolean memoryRequirements2 = qfalse;
 		qboolean debugMarker = qfalse;
 		qboolean toolingInfo = qfalse;
+		qboolean memoryBudget = qfalse;
 #ifdef _DEBUG
 		qboolean timelineSemaphore = qfalse;
 		qboolean memoryModel = qfalse;
@@ -642,6 +650,9 @@ static qboolean vk_create_device( VkPhysicalDevice physical_device, int device_i
 			}
 			else if ( strcmp( ext, VK_EXT_TOOLING_INFO_EXTENSION_NAME ) == 0 ) {
 				toolingInfo = qtrue;
+			}
+			else if ( strcmp( ext, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME ) == 0 ) {
+				memoryBudget = qtrue;
 #ifdef _DEBUG
 			} else if ( strcmp( ext, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME ) == 0 ) {
 				timelineSemaphore = qtrue;
@@ -698,6 +709,10 @@ static qboolean vk_create_device( VkPhysicalDevice physical_device, int device_i
 
 		if ( toolingInfo )
 			device_extension_list[device_extension_count++] = VK_EXT_TOOLING_INFO_EXTENSION_NAME;
+
+		vk.memoryBudget = (qboolean)( memoryBudget && s_instanceProperties2 && qvkGetPhysicalDeviceMemoryProperties2KHR != NULL );
+		if ( vk.memoryBudget )
+			device_extension_list[device_extension_count++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
 
 #ifdef _DEBUG
 		if ( timelineSemaphore ) {
@@ -878,6 +893,7 @@ __initStart:
 	INIT_INSTANCE_FUNCTION(vkGetPhysicalDeviceFeatures)
 	INIT_INSTANCE_FUNCTION(vkGetPhysicalDeviceFormatProperties)
 	INIT_INSTANCE_FUNCTION(vkGetPhysicalDeviceMemoryProperties)
+	INIT_INSTANCE_FUNCTION_EXT(vkGetPhysicalDeviceMemoryProperties2KHR)
 	INIT_INSTANCE_FUNCTION(vkGetPhysicalDeviceProperties)
 	INIT_INSTANCE_FUNCTION(vkGetPhysicalDeviceQueueFamilyProperties)
 	INIT_INSTANCE_FUNCTION(vkDestroySurfaceKHR)

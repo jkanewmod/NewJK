@@ -46,6 +46,7 @@ TO DO: Test mixed blocks (mixed long/short)
 
 -----------------------------------------*/
 
+#include "mp3tls.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <float.h>
@@ -80,7 +81,7 @@ static const int mp_br_tableL3[2][16] =
 /*====================================================================*/
 
 /*----------------*/
-extern DEC_INFO decinfo;	////@@@@ this is ok, only written to during init, then chucked.
+extern MP3_TLS DEC_INFO decinfo;	////@@@@ this is ok, only written to during init, then chucked.
 
 /*----------------*/
 ////@@@@static int pMP3Stream->mpeg25_flag;		// L3 only
@@ -115,8 +116,8 @@ extern DEC_INFO decinfo;	////@@@@ this is ok, only written to during init, then 
 ////@@@@static unsigned int pMP3Stream->zero_level_pcm = 0;	// L3 only
 
 /* cb_info[igr][ch], compute by dequant, used by joint */
-static CB_INFO cb_info[2][2];	// L3 only	############ I think this is ok, only a scratchpad?
-static IS_SF_INFO is_sf_info;	/* MPEG-2 intensity stereo */	// L3 only	 ############## scratchpad?
+static MP3_TLS CB_INFO cb_info[2][2];	// L3 only	############ I think this is ok, only a scratchpad?
+static MP3_TLS IS_SF_INFO is_sf_info;	/* MPEG-2 intensity stereo */	// L3 only	 ############## scratchpad?
 
 /*---------------------------------*/
 //!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
@@ -130,17 +131,17 @@ static int buf_ptr1 = 0;	// !!!!!!!!!!!
 static int main_pos_bit;
 */
 /*---------------------------------*/
-static SIDE_INFO side_info;		// ####### scratchpad?
+static MP3_TLS SIDE_INFO side_info;		// ####### scratchpad?
 
-static SCALEFACT sf[2][2];	/* [gr][ch] */	 // ########## scratchpad?
+static MP3_TLS SCALEFACT sf[2][2];	/* [gr][ch] */	 // ########## scratchpad?
 
-static int nsamp[2][2];		/* must start = 0, for nsamp[igr_prev] */	// ########## scratchpad?
+static MP3_TLS int nsamp[2][2];		/* must start = 0, for nsamp[igr_prev] */	// ########## scratchpad?
 
 /*- sample union of int/float  sample[ch][gr][576] */
 /* static SAMPLE sample[2][2][576]; */
 // @@@@FINDME
 ////@@@@extern SAMPLE sample[2][2][576];						////////////????? suspicious, mainly used in decode loop, but zeroed init code
-static float yout[576];		/* hybrid out, sbt in */	//////////// scratchpad
+static MP3_TLS float yout[576];		/* hybrid out, sbt in */	//////////// scratchpad
 
 ////@@@@typedef void (*SBT_FUNCTION) (float *sample, short *pcm, int ch);
 void sbt_dual_L3(float *sample, short *pcm, int n);
@@ -191,7 +192,7 @@ void unpack_sf_sub_MPEG2(SCALEFACT sf[],	/* return intensity scale */
 /*====================================================================*/
 /* get bits from bitstream in endian independent way */
 
-BITDAT bitdat;			/* global for inline use by Huff */		// !!!!!!!!!!!!!!!!!!!
+MP3_TLS BITDAT bitdat;			/* global for inline use by Huff */		// !!!!!!!!!!!!!!!!!!!
 
 /*------------- initialize bit getter -------------*/
 static void bitget_init(unsigned char *buf)
@@ -777,7 +778,7 @@ IN_OUT L3audio_decode(unsigned char *bs, unsigned char *pcm)
 }
 
 /*--------------------------------------------------------------------*/
-extern unsigned char *gpNextByteAfterData;
+extern MP3_TLS unsigned char *gpNextByteAfterData;
 IN_OUT L3audio_decode_MPEG1(unsigned char *bs, unsigned char *pcm)
 {
    int sync;
@@ -863,7 +864,7 @@ IN_OUT L3audio_decode_MPEG2(unsigned char *bs, unsigned char *pcm)
    IN_OUT in_out;
    int side_bytes;
    int nbytes;
-   static int igr = 0;
+   static MP3_TLS int igr = 0;
 
    int padframebytes;	////@@@@
 

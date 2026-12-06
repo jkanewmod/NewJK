@@ -1356,6 +1356,19 @@ void CL_BindUI( void ) {
 
 	memset( &uii, 0, sizeof( uii ) );
 
+	// a module with only the legacy api gets loaded twice when the other api is tried first:
+	// once that was seen for this game folder, the legacy api goes first
+	static qboolean	legacyOnly;
+	static char		legacyOnlyGame[MAX_OSPATH];
+
+	if ( legacyOnly && !Q_stricmp( legacyOnlyGame, Cvar_VariableString( "fs_game" ) ) ) {
+		uivm = VM_CreateLegacy( VM_UI, CL_UISystemCalls );
+		if ( uivm ) {
+			return;
+		}
+	}
+	legacyOnly = qfalse;
+
 	uivm = VM_Create( VM_UI );
 	if ( uivm && !uivm->isLegacy ) {
 		uii.Print								= Com_Printf;
@@ -1525,6 +1538,8 @@ void CL_BindUI( void ) {
 		cls.uiStarted = qfalse;
 		Com_Error( ERR_DROP, "VM_CreateLegacy on ui failed" );
 	}
+	legacyOnly = qtrue;
+	Q_strncpyz( legacyOnlyGame, Cvar_VariableString( "fs_game" ), sizeof( legacyOnlyGame ) );
 }
 
 void CL_UnbindUI( void ) {

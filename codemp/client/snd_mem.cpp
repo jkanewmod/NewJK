@@ -27,6 +27,9 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "snd_mp3.h"
 #include "snd_ambient.h"
 
+#include <SDL_thread.h>
+#include <SDL_mutex.h>
+
 #include <string>
 
 #ifdef USE_OPENAL
@@ -729,6 +732,227 @@ of a forced fallback of a player specific sound	(or of a wav/mp3 substitution no
 ==============
 */
 qboolean gbInsideLoadSound = qfalse;
+
+// everything after the unpack: main thread only
+static void S_LoadSound_FinishUnpackedMP3( sfx_t *sfx, const char *sLoadName, byte *data, int size, int iRawPCMDataSize, byte *pbUnpackBuffer, int iResultBytes )
+{
+	wavinfo_t	info;
+
+	if (iResultBytes!= iRawPCMDataSize){
+		Com_Printf(S_COLOR_YELLOW"**** MP3 %s final unpack size %d different to previous value %d\n",sLoadName,iResultBytes,iRawPCMDataSize);
+		//assert (iResultBytes == iRawPCMDataSize);
+	}
+
+
+	// fake up a WAV structure so I can use the other post-load sound code such as volume calc for lip-synching
+	//
+	// (this is a bit crap really, but it lets me drop through into existing code)...
+	//
+	MP3_FakeUpWAVInfo( sLoadName, data, size, iResultBytes,
+						// these params are all references...
+						info.format, info.rate, info.width, info.channels, info.samples, info.dataofs,
+						qfalse
+					);
+
+	S_LoadSound_Finalize(&info,sfx,pbUnpackBuffer);
+
+#ifdef Q3_BIG_ENDIAN
+	// the MP3 decoder returns the samples in the correct endianness, but ResampleSfx byteswaps them,
+	// so we have to swap them again...
+	sfx->fVolRange	= 0;
+
+	for (int i = 0; i < sfx->iSoundLengthInSamples; i++)
+	{
+		sfx->pSoundData[i] = LittleShort(sfx->pSoundData[i]);
+		// C++11 defines double abs(short) which is not what we want here,
+		// because double >> int is not defined. Force interpretation as int
+		if (sfx->fVolRange < (abs(static_cast<int>(sfx->pSoundData[i])) >> 8))
+		{
+			sfx->fVolRange = abs(static_cast<int>(sfx->pSoundData[i])) >> 8;
+		}
+	}
+#endif
+
+	// Open AL
+#ifdef USE_OPENAL
+	if (s_UseOpenAL)
+	{
+		if ((strstr(sfx->sSoundName, "chars")) || (strstr(sfx->sSoundName, "CHARS")))
+		{
+			sfx->lipSyncData = (char *)Z_Malloc((sfx->iSoundLengthInSamples / 1000) + 1, TAG_SND_RAWDATA, qfalse);
+			S_PreProcessLipSync(sfx);
+		}
+		else
+			sfx->lipSyncData = NULL;
+
+		// Clear Open AL Error state
+		alGetError();
+
+		// Generate AL Buffer
+                            ALuint Buffer;
+		alGenBuffers(1, &Buffer);
+		if (alGetError() == AL_NO_ERROR)
+		{
+			// Copy audio data to AL Buffer
+			alBufferData(Buffer, AL_FORMAT_MONO16, sfx->pSoundData, sfx->iSoundLengthInSamples*2, 22050);
+			if (alGetError() == AL_NO_ERROR)
+			{
+				sfx->Buffer = Buffer;
+				Z_Free(sfx->pSoundData);
+				sfx->pSoundData = NULL;
+			}
+		}
+	}
+#endif
+
+}
+
+/*
+MP3s that are unpacked to PCM at load: the unpack runs on a worker, everything else stays on the
+main thread, in registration order, before anything reads the sound
+*/
+typedef struct sndLoadJob_s {
+	struct sndLoadJob_s	*next;
+	sfx_t	*sfx;
+	char	loadName[MAX_QPATH];
+	byte	*data;
+	int		size;
+	int		rawSize;
+	byte	*unpackBuffer;
+	int		resultBytes;
+	char	error[256];
+	int		state;		// 0 queued, 1 unpacking, 2 done
+} sndLoadJob_t;
+
+static sndLoadJob_t	*sndLoadHead, *sndLoadTail;
+static SDL_mutex	*sndLoadMutex;
+static SDL_cond		*sndLoadCond;
+static SDL_Thread	*sndLoadThread;
+static qboolean		sndLoadFinishing;
+qboolean			s_loadDeferAllowed;
+
+static void S_LoadJobUnpack( sndLoadJob_t *job )
+{
+	int bytes = 0;
+	const char *error = C_MP3_UnpackRawPCM( job->data, job->size, &bytes, job->unpackBuffer, qfalse );
+
+	if ( error ) {
+		Q_strncpyz( job->error, error, sizeof( job->error ) );
+		bytes = 0;
+	}
+	job->resultBytes = bytes;
+}
+
+static int S_LoadWorker( void * )
+{
+	SDL_LockMutex( sndLoadMutex );
+	for ( ;; ) {
+		sndLoadJob_t *job = sndLoadHead;
+		while ( job && job->state != 0 ) {
+			job = job->next;
+		}
+		if ( !job ) {
+			SDL_CondWait( sndLoadCond, sndLoadMutex );
+			continue;
+		}
+		job->state = 1;
+		SDL_UnlockMutex( sndLoadMutex );
+		S_LoadJobUnpack( job );
+		SDL_LockMutex( sndLoadMutex );
+		job->state = 2;
+		SDL_CondBroadcast( sndLoadCond );
+	}
+	return 0;
+}
+
+static qboolean S_LoadQueueUnpack( sfx_t *sfx, const char *sLoadName, byte *data, int size, int iRawPCMDataSize )
+{
+	if ( !s_loadDeferAllowed ) {
+		return qfalse;
+	}
+	if ( !sndLoadThread ) {
+		sndLoadMutex = SDL_CreateMutex();
+		sndLoadCond = SDL_CreateCond();
+		if ( sndLoadMutex && sndLoadCond ) {
+			sndLoadThread = SDL_CreateThread( S_LoadWorker, "sndload", NULL );
+		}
+		if ( !sndLoadThread ) {
+			return qfalse;
+		}
+	}
+
+	sndLoadJob_t *job = (sndLoadJob_t *)calloc( 1, sizeof( *job ) );
+	byte *buffer = (byte *)malloc( iRawPCMDataSize + 10 + 2304 );
+	if ( !job || !buffer ) {
+		free( job );
+		free( buffer );
+		return qfalse;
+	}
+	job->sfx = sfx;
+	Q_strncpyz( job->loadName, sLoadName, sizeof( job->loadName ) );
+	job->data = data;
+	job->size = size;
+	job->rawSize = iRawPCMDataSize;
+	job->unpackBuffer = buffer;
+	sfx->bLoadPending = qtrue;
+
+	SDL_LockMutex( sndLoadMutex );
+	if ( sndLoadTail ) {
+		sndLoadTail->next = job;
+	} else {
+		sndLoadHead = job;
+	}
+	sndLoadTail = job;
+	SDL_CondBroadcast( sndLoadCond );
+	SDL_UnlockMutex( sndLoadMutex );
+	return qtrue;
+}
+
+void S_FinishSoundLoads( void )
+{
+	if ( !sndLoadHead || sndLoadFinishing ) {
+		return;
+	}
+	sndLoadFinishing = qtrue;
+
+	for ( ;; ) {
+		SDL_LockMutex( sndLoadMutex );
+		sndLoadJob_t *job = sndLoadHead;
+		if ( !job ) {
+			SDL_UnlockMutex( sndLoadMutex );
+			break;
+		}
+		const qboolean unpackHere = (qboolean)( job->state == 0 );
+		while ( !unpackHere && job->state != 2 ) {
+			SDL_CondWait( sndLoadCond, sndLoadMutex );
+		}
+		sndLoadHead = job->next;
+		if ( !sndLoadHead ) {
+			sndLoadTail = NULL;
+		}
+		SDL_UnlockMutex( sndLoadMutex );
+
+		if ( unpackHere ) {
+			S_LoadJobUnpack( job );
+		}
+		if ( job->error[0] ) {
+			Com_Printf( S_COLOR_RED "%s\n(File: %s)\n", job->error, job->loadName );
+		}
+
+		sfx_t *sfx = job->sfx;
+		sfx->bLoadPending = qfalse;
+		gbInsideLoadSound = qtrue;
+		S_LoadSound_FinishUnpackedMP3( sfx, job->loadName, job->data, job->size, job->rawSize, job->unpackBuffer, job->resultBytes );
+		gbInsideLoadSound = qfalse;
+
+		FS_FreeFile( job->data );
+		free( job->unpackBuffer );
+		free( job );
+	}
+
+	sndLoadFinishing = qfalse;
+}
+
 static qboolean S_LoadSound_Actual( sfx_t *sfx )
 {
 	byte	*data;
@@ -807,78 +1031,18 @@ static qboolean S_LoadSound_Actual( sfx_t *sfx )
 				//
 				// unpack and convert into WAV...
 				//
+				if ( S_LoadQueueUnpack( sfx, sLoadName, data, size, iRawPCMDataSize ) )
+				{
+					return qtrue;
+				}
+				else
 				{
 					byte *pbUnpackBuffer = (byte *) Z_Malloc( iRawPCMDataSize+10 +2304 /* <g> */, TAG_TEMP_WORKSPACE, qfalse );	// won't return if fails
 
 					{
 						int iResultBytes = MP3_UnpackRawPCM( sLoadName, data, size, pbUnpackBuffer, qfalse );
 
-						if (iResultBytes!= iRawPCMDataSize){
-							Com_Printf(S_COLOR_YELLOW"**** MP3 %s final unpack size %d different to previous value %d\n",sLoadName,iResultBytes,iRawPCMDataSize);
-							//assert (iResultBytes == iRawPCMDataSize);
-						}
-
-
-						// fake up a WAV structure so I can use the other post-load sound code such as volume calc for lip-synching
-						//
-						// (this is a bit crap really, but it lets me drop through into existing code)...
-						//
-						MP3_FakeUpWAVInfo( sLoadName, data, size, iResultBytes,
-											// these params are all references...
-											info.format, info.rate, info.width, info.channels, info.samples, info.dataofs,
-											qfalse
-										);
-
-						S_LoadSound_Finalize(&info,sfx,pbUnpackBuffer);
-
-#ifdef Q3_BIG_ENDIAN
-						// the MP3 decoder returns the samples in the correct endianness, but ResampleSfx byteswaps them,
-						// so we have to swap them again...
-						sfx->fVolRange	= 0;
-
-						for (int i = 0; i < sfx->iSoundLengthInSamples; i++)
-						{
-							sfx->pSoundData[i] = LittleShort(sfx->pSoundData[i]);
-							// C++11 defines double abs(short) which is not what we want here,
-							// because double >> int is not defined. Force interpretation as int
-							if (sfx->fVolRange < (abs(static_cast<int>(sfx->pSoundData[i])) >> 8))
-							{
-								sfx->fVolRange = abs(static_cast<int>(sfx->pSoundData[i])) >> 8;
-							}
-						}
-#endif
-
-						// Open AL
-#ifdef USE_OPENAL
-						if (s_UseOpenAL)
-						{
-							if ((strstr(sfx->sSoundName, "chars")) || (strstr(sfx->sSoundName, "CHARS")))
-							{
-								sfx->lipSyncData = (char *)Z_Malloc((sfx->iSoundLengthInSamples / 1000) + 1, TAG_SND_RAWDATA, qfalse);
-								S_PreProcessLipSync(sfx);
-							}
-							else
-								sfx->lipSyncData = NULL;
-
-							// Clear Open AL Error state
-							alGetError();
-
-							// Generate AL Buffer
-                            ALuint Buffer;
-							alGenBuffers(1, &Buffer);
-							if (alGetError() == AL_NO_ERROR)
-							{
-								// Copy audio data to AL Buffer
-								alBufferData(Buffer, AL_FORMAT_MONO16, sfx->pSoundData, sfx->iSoundLengthInSamples*2, 22050);
-								if (alGetError() == AL_NO_ERROR)
-								{
-									sfx->Buffer = Buffer;
-									Z_Free(sfx->pSoundData);
-									sfx->pSoundData = NULL;
-								}
-							}
-						}
-#endif
+						S_LoadSound_FinishUnpackedMP3( sfx, sLoadName, data, size, iRawPCMDataSize, pbUnpackBuffer, iResultBytes );
 
 						Z_Free(pbUnpackBuffer);
 					}

@@ -71,6 +71,33 @@ void LoadJPG( const char *filename, byte **pic, int *width, int *height );
 // Load raw image data from PNG image.
 void LoadPNG( const char *filename, byte **data, int *width, int *height );
 
+// decode ahead on worker threads (tr_image_predecode.cpp)
+void R_PredecodeBegin( void );
+void R_PredecodeHint( const char *name );
+void R_PredecodeEnd( void );
+void R_PredecodeReset( qboolean stopThreads );
+qboolean R_PredecodeTake( const char *filename, byte **pic, int *width, int *height );
+qboolean R_JPGPeek( const byte *file, int len, int *width, int *height );
+qboolean R_JPGDecodeInto( const byte *file, int len, byte *out, int width, int height );
+qboolean R_PNGPeek( const byte *file, int len, int *width, int *height );
+qboolean R_PNGDecodeInto( const byte *file, int len, byte *out, int width, int height );
+void R_PredecodeShaderText( const char *text, void (*image)( const char *name ) );
+void R_PredecodeListBegin( const char *name, void (*image)( const char *name ) );
+void R_PredecodeListEnd( qboolean save );
+void R_PredecodeNote( const char *name, int arg );
+typedef struct { int v[4]; } predecodePrep_t;
+void R_PredecodeSetPrepare( qboolean (*arg)( const char *name, int arg, predecodePrep_t *in ),
+	void *(*prepare)( const char *file, const byte *pic, int width, int height, const predecodePrep_t *in ) );
+void *R_PredecodeTakePrepared( const byte *pic );
+void R_PredecodeForgetPrepared( void );
+void R_PredecodeNotePause( qboolean pause );
+void R_PredecodeNoteLoaded( const char *name );
+
+struct predecodeBatch_t {
+	predecodeBatch_t() { R_PredecodeBegin(); }
+	~predecodeBatch_t() { R_PredecodeEnd(); }
+};
+
 
 /*
 ================================================================================

@@ -122,6 +122,24 @@ qhandle_t RE_RegisterIndividualSkin( const char *name , qhandle_t hSkin)
 
 	skin = tr.skins[hSkin];
 
+	// same walk as below, for the shader names only
+	predecodeBatch_t predecode;
+	text_p = gServerSkinHack ? NULL : text;
+	while ( text_p && *text_p ) {
+		token = CommaParse( &text_p );
+		if ( !token[0] ) {
+			break;
+		}
+		if ( *text_p == ',' ) {
+			text_p++;
+		}
+		if ( !strncmp( token, "tag_", 4 ) ) {
+			continue;
+		}
+		token = CommaParse( &text_p );
+		R_PredecodeShader( token );
+	}
+
 	text_p = text;
 	while ( text_p && *text_p ) {
 		// get surface name

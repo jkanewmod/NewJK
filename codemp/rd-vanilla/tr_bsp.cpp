@@ -1368,6 +1368,18 @@ static	void R_LoadSurfaces( lump_t *surfs, lump_t *verts, lump_t *indexLump, wor
 	worldData.surfaces = out;
 	worldData.numsurfaces = count;
 
+	// shaders in the order the surfaces ask for them
+	predecodeBatch_t predecode;
+	byte *hinted = ( worldData.numShaders > 0 ) ? (byte *)calloc( 1, worldData.numShaders ) : NULL;
+	for ( i = 0 ; hinted && i < count ; i++ ) {
+		const int n = LittleLong( in[i].shaderNum );
+		if ( n >= 0 && n < worldData.numShaders && !hinted[n] ) {
+			hinted[n] = 1;
+			R_PredecodeShader( worldData.shaders[n].shader );
+		}
+	}
+	free( hinted );
+
 	for ( i = 0 ; i < count ; i++, in++, out++ ) {
 		switch ( LittleLong( in->surfaceType ) ) {
 		case MST_PATCH:
@@ -2115,6 +2127,8 @@ void RE_LoadWorldMap_Actual( const char *name, world_t &worldData, int index )
 void RE_LoadWorldMap( const char *name )
 {
 	ri->CM_SetUsingCache( qtrue );
+	R_PredecodeNotePause( qtrue );
 	RE_LoadWorldMap_Actual( name, s_worldData, 0 );
+	R_PredecodeNotePause( qfalse );
 	ri->CM_SetUsingCache( qfalse );
 }

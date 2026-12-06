@@ -317,6 +317,7 @@ extern PFN_vkGetDeviceProcAddr							qvkGetDeviceProcAddr;
 extern PFN_vkGetPhysicalDeviceFeatures					qvkGetPhysicalDeviceFeatures;
 extern PFN_vkGetPhysicalDeviceFormatProperties			qvkGetPhysicalDeviceFormatProperties;
 extern PFN_vkGetPhysicalDeviceMemoryProperties			qvkGetPhysicalDeviceMemoryProperties;
+extern PFN_vkGetPhysicalDeviceMemoryProperties2KHR		qvkGetPhysicalDeviceMemoryProperties2KHR;
 extern PFN_vkGetPhysicalDeviceProperties				qvkGetPhysicalDeviceProperties;
 extern PFN_vkGetPhysicalDeviceQueueFamilyProperties	    qvkGetPhysicalDeviceQueueFamilyProperties;
 extern PFN_vkDestroySurfaceKHR							qvkDestroySurfaceKHR;
@@ -1094,6 +1095,7 @@ typedef struct {
 	renderPass_t renderPassIndex;
 
 	uint32_t image_chunk_size;
+	qboolean memoryBudget;	// VK_EXT_memory_budget
 	uint32_t maxBoundDescriptorSets;
 	
 #ifdef USE_UPLOAD_QUEUE
@@ -1218,7 +1220,11 @@ void		vk_release_geometry_buffers( void );
 void		vk_release_indirect_buffers( void );
 void		vk_wait_idle( void );
 void		vk_queue_wait_idle( void );
-void		vk_release_resources( void );
+void		vk_release_resources( qboolean keepImages );
+void		vk_free_image_chunks( void );
+void		vk_reset_image_memory( void );
+void		R_ImagesLevelLoadEnd( void );
+void		R_ImagesFrameSweep( void );
 void		vk_read_pixels( byte *buffer, uint32_t width, uint32_t height );
 
 // vbo
@@ -1305,6 +1311,7 @@ void		vk_texture_mode( const char *string, const qboolean init );
 void		vk_destroy_samplers( void );
 VkSampler	vk_find_sampler( const Vk_Sampler_Def *def );
 void		vk_delete_textures( void );
+qboolean	vk_keep_textures( void );
 #if 0
 void		vk_record_buffer_memory_barrier( VkCommandBuffer cb, VkBuffer buffer, 
 	VkDeviceSize size, VkDeviceSize offset, VkPipelineStageFlags src_stages, VkPipelineStageFlags dst_stages, 

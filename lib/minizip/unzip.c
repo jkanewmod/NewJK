@@ -802,6 +802,34 @@ extern unzFile ZEXPORT unzOpen (const char *path)
     return unzOpenInternal(path, NULL, 0);
 }
 
+/*
+  Open the same zip file again, taking the directory information from a
+    handle that is already open instead of searching the file for it.
+*/
+extern unzFile ZEXPORT unzReOpen (const char *path, unzFile file)
+{
+    unz64_s *s;
+    unz64_s *src = (unz64_s*)file;
+    voidpf fin;
+
+    if (src==NULL)
+        return NULL;
+    fin = ZOPEN64(src->z_filefunc, path,
+                  ZLIB_FILEFUNC_MODE_READ | ZLIB_FILEFUNC_MODE_EXISTING);
+    if (fin==NULL)
+        return NULL;
+    s=(unz64_s*)ALLOC(sizeof(unz64_s));
+    if (s==NULL)
+    {
+        ZCLOSE64(src->z_filefunc, fin);
+        return NULL;
+    }
+    *s=*src;
+    s->filestream = fin;
+    s->pfile_in_zip_read = NULL;
+    return (unzFile)s;
+}
+
 extern unzFile ZEXPORT unzOpen64 (const void *path)
 {
     return unzOpenInternal(path, NULL, 1);

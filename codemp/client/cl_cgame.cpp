@@ -596,6 +596,9 @@ void CL_ShutdownCGame( void ) {
 
 	cls.cgameStarted = qfalse;
 	Cvar_Set("r_cgameStarted", "0");
+	if ( re && re->ext.ImageHints ) {
+		re->ext.ImageHints( "" );
+	}
 
 	CL_UnbindCGame();
 }
@@ -636,6 +639,7 @@ void CL_InitCGame( void ) {
 	// use the lastExecutedServerCommand instead of the serverCommandSequence
 	// otherwise server commands sent just before a gamestate are dropped
 	CGVM_Init( clc.serverMessageSequence, clc.lastExecutedServerCommand, clc.clientNum );
+	S_FinishSoundLoads();
 
 	// reset any CVAR_CHEAT cvars registered by cgame
 	if ( !clc.demoplaying && !cl_connectedToCheatServer )
@@ -646,6 +650,10 @@ void CL_InitCGame( void ) {
 	cls.state = CA_PRIMED;
 
 	t2 = Sys_Milliseconds();
+
+	if ( re->ext.ImageHints ) {
+		re->ext.ImageHints( NULL );
+	}
 
 	// have the renderer touch all its images, so they are present
 	// on the card even if the driver does deferred loading

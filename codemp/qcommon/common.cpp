@@ -1095,6 +1095,21 @@ Com_ExecuteCfg
 ==================
 */
 
+// one-time changes to values an older version saved. a game folder's own config is executed when the
+// folder changes, with the version set to 0 first, so Com_Frame runs this again for a config that has none
+static cvar_t *com_cfgVersion;
+
+static void Com_MigrateCfg( void )
+{
+	com_cfgVersion = Cvar_Get( "com_cfgVersion", "0", CVAR_ARCHIVE|CVAR_INTERNAL );
+
+	if ( com_cfgVersion->integer < 1 ) {
+		// texture compression at load used to default to on in the vanilla renderer and was always saved
+		Cvar_Set( "r_ext_compress_textures", "0" );
+		Cvar_Set( "com_cfgVersion", "1" );
+	}
+}
+
 void Com_ExecuteCfg(void)
 {
 	Cbuf_ExecuteText(EXEC_NOW, "exec mpdefault.cfg\n");
@@ -1265,6 +1280,7 @@ void Com_Init( char *commandLine ) {
 		Cmd_SetCommandCompletionFunc( "writeconfig", Cmd_CompleteCfgName );
 
 		Com_ExecuteCfg();
+		Com_MigrateCfg();
 
 		cl_steam = Cvar_Get("cl_steam", "0", CVAR_ARCHIVE, "Enables Steam integration at startup");
 
@@ -1572,6 +1588,10 @@ void Com_Frame( void ) {
 		int		msec, minMsec;
 		int		timeVal;
 		static int	lastTime = 0, bias = 0;
+
+		if ( com_cfgVersion && com_cfgVersion->integer < 1 ) {
+			Com_MigrateCfg();
+		}
 
 		int		timeBeforeFirstEvents = 0;
 		int           timeBeforeServer = 0;

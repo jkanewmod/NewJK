@@ -664,6 +664,8 @@ void S_Init( void ) {
 //
 void S_ReloadAllUsedSounds(void)
 {
+	S_FinishSoundLoads();
+
 	if (s_soundStarted && !s_soundMuted )
 	{
 		// new bit, reload all soundsthat are used on the current level...
@@ -685,6 +687,8 @@ void S_ReloadAllUsedSounds(void)
 
 void S_Shutdown( void )
 {
+	S_FinishSoundLoads();
+
 	if ( !s_soundStarted ) {
 		return;
 	}
@@ -921,6 +925,8 @@ are no longer valid.
 ===================
 */
 void S_DisableSounds( void ) {
+	S_FinishSoundLoads();
+
 	S_StopAllSounds();
 	s_soundMuted = qtrue;
 }
@@ -933,6 +939,8 @@ S_BeginRegistration
 */
 void S_BeginRegistration( void )
 {
+	S_FinishSoundLoads();
+
 	s_soundMuted = qfalse;		// we can play again
 
 #ifdef USE_OPENAL
@@ -1038,6 +1046,9 @@ sfxHandle_t	S_RegisterSound( const char *name)
 	if ( sfx->bDefaultSound )
 		return 0;
 
+	if ( sfx->bLoadPending )
+		return sfx - s_knownSfx;
+
 #ifdef USE_OPENAL
 	if (s_UseOpenAL)
 	{
@@ -1055,7 +1066,9 @@ sfxHandle_t	S_RegisterSound( const char *name)
 
 	sfx->bInMemory = qfalse;
 
+	s_loadDeferAllowed = qtrue;
 	S_memoryLoad(sfx);
+	s_loadDeferAllowed = qfalse;
 
 	if ( sfx->bDefaultSound ) {
 #ifndef FINAL_BUILD
@@ -1465,6 +1478,8 @@ Starts an ambient, 'one-shot" sound.
 
 void S_StartAmbientSound( const vec3_t origin, int entityNum, unsigned char volume, sfxHandle_t sfxHandle )
 {
+	S_FinishSoundLoads();
+
 	channel_t	*ch;
 	/*const*/ sfx_t *sfx;
 
@@ -1590,6 +1605,8 @@ entchannel 0 will never override a playing sound
 */
 void S_StartSound(const vec3_t origin, int entityNum, int entchannel, sfxHandle_t sfxHandle )
 {
+	S_FinishSoundLoads();
+
 	channel_t	*ch;
 	/*const*/ sfx_t *sfx;
 
@@ -1706,6 +1723,8 @@ S_StartLocalSound
 ==================
 */
 void S_StartLocalSound( sfxHandle_t sfxHandle, int channelNum ) {
+	S_FinishSoundLoads();
+
 	if ( !s_soundStarted || s_soundMuted ) {
 		return;
 	}
@@ -1724,6 +1743,8 @@ S_StartLocalLoopingSound
 ==================
 */
 void S_StartLocalLoopingSound( sfxHandle_t sfxHandle) {
+	S_FinishSoundLoads();
+
 	vec3_t nullVec = {0,0,0};
 
 	if ( !s_soundStarted || s_soundMuted ) {
@@ -1742,6 +1763,8 @@ void S_StartLocalLoopingSound( sfxHandle_t sfxHandle) {
 //
 float S_GetSampleLengthInMilliSeconds( sfxHandle_t sfxHandle)
 {
+	S_FinishSoundLoads();
+
 	sfx_t *sfx;
 
 	if (!s_soundStarted)
@@ -1977,6 +2000,8 @@ Include velocity in case I get around to doing doppler...
 ==================
 */
 void S_AddLoopingSound( int entityNum, const vec3_t origin, const vec3_t velocity, sfxHandle_t sfxHandle, int chan ) {
+	S_FinishSoundLoads();
+
 	/*const*/ sfx_t *sfx;
 
   	if ( !s_soundStarted || s_soundMuted ) {
@@ -2040,6 +2065,8 @@ S_AddAmbientLoopingSound
 */
 void S_AddAmbientLoopingSound( const vec3_t origin, unsigned char volume, sfxHandle_t sfxHandle )
 {
+	S_FinishSoundLoads();
+
 	/*const*/ sfx_t *sfx;
 
 	if ( !s_soundStarted || s_soundMuted ) {
@@ -2826,6 +2853,8 @@ Called once each time through the main loop
 ============
 */
 void S_Update( void ) {
+	S_FinishSoundLoads();
+
 	int			i;
 	int			total;
 	channel_t	*ch;
@@ -3909,6 +3938,8 @@ static const char *sSoundCompressionMethodStrings[ct_NUMBEROF] =
 	"mp3"	// ct_MP3
 };
 void S_SoundList_f( void ) {
+	S_FinishSoundLoads();
+
 	int		i;
 	sfx_t	*sfx;
 	int		size, total;
@@ -5271,6 +5302,8 @@ void SND_TouchSFX(sfx_t *sfx)
 //
 void S_FreeAllSFXMem(void)
 {
+	S_FinishSoundLoads();
+
 	for (int i=1 ; i < s_numSfx ; i++)	// start @ 1 to skip freeing default sound
 	{
 		SND_FreeSFXMem(&s_knownSfx[i]);
@@ -5297,7 +5330,7 @@ int SND_FreeOldestSound(sfx_t *pButNotThisOne /* = NULL */)
 
 		if (sfx != pButNotThisOne)
 		{
-			if (!sfx->bDefaultSound && sfx->bInMemory && sfx->iLastTimeUsed < iOldest)
+			if (!sfx->bDefaultSound && sfx->bInMemory && !sfx->bLoadPending && sfx->iLastTimeUsed < iOldest)
 			{
 				// new bit, we can't throw away any sfx_t struct in use by a channel, else the paint code will crash...
 				//
@@ -5361,7 +5394,7 @@ qboolean SND_RegisterAudio_LevelLoadEnd(qboolean bDeleteEverythingNotUsedThisLev
 		{
 			sfx_t *sfx = &s_knownSfx[i];
 
-			if (sfx->bInMemory)
+			if (sfx->bInMemory && !sfx->bLoadPending)
 			{
 				qboolean bDeleteThis = qfalse;
 

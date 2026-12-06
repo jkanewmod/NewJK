@@ -584,6 +584,11 @@ void	FS_InitFilesystem (void);
 void	FS_Shutdown( qboolean closemfp );
 
 qboolean	FS_ConditionalRestart( int checksumFeed );
+int			FS_SearchIdentity( void );
+int			FS_LooseReadCount( void );
+int			FS_Prefetch( const char *qpath, qboolean urgent );
+void		FS_PrefetchClear( void );
+qboolean	FS_LooseFileExists( const char *filename );
 qboolean	FS_ResolveDirFile( const char *qpath, char *out, int outSize );
 void	FS_Restart( int checksumFeed );
 // shutdown and restart the filesystem so changes to fs_gamedir can take effect

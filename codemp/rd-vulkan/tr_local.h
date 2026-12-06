@@ -273,6 +273,16 @@ typedef struct image_s {
 	qboolean				isLightmap;
 	uint32_t				mipLevels;		// gl texture binding
 	VkSamplerAddressMode	wrapClampMode;	
+
+	// kept across map loads
+	int						loadGen;		// the load that last used it
+	imgFlags_t				reqFlags;		// flags it was asked for
+	int						uploadMips;
+	qboolean				noCarry;		// read from a loose file: load it again every time
+
+	int						memChunk;		// where its memory is bound, memSize 0 = none
+	uint32_t				memOffset;
+	uint32_t				memSize;
 } image_t;
 
 typedef struct VBO_s
@@ -2316,6 +2326,9 @@ qhandle_t	RE_RegisterShaderNoMip( const char *name );
 const char	*RE_ShaderNameFromIndex(int index);
 
 shader_t	*R_FindShader( const char *name, const int *lightmapIndex, const byte *styles, qboolean mipRawImage );
+void		R_PredecodeShader( const char *name );
+void		R_PredecodeImage( const char *name );
+void		RE_ImageHints( const char *list );
 shader_t	*R_GetShaderByHandle( qhandle_t hShader );
 shader_t	*R_FindShaderByName( const char *name );
 shader_t	*FinishShader( void );
@@ -2892,6 +2905,7 @@ void		vk_upload_image_data( image_t *image, int x, int y, int width, int height,
 void		vk_generate_image_upload_data( image_t *image, byte *data, Image_Upload_Data *upload_data );
 void		vk_create_image( image_t *image, int width, int height, int mip_levels );
 void		vk_clean_staging_buffer( void );
+void		vk_flush_upload_batch( void );
 
 // ghoul2
 void		RB_TransformBones( const trRefEntity_t *ent, const trRefdef_t *refdef );

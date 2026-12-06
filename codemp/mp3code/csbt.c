@@ -33,6 +33,7 @@ portable C
 
 ******************************************************************/
 
+#include "mp3tls.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <float.h>
@@ -68,7 +69,7 @@ float *dct_coef_addr();
 /*======================================================================*/
 static void gencoef()		/* gen coef for N=32 (31 coefs) */
 {
-	static int iOnceOnly = 0;
+	static MP3_TLS int iOnceOnly = 0;
    int p, n, i, k;
    double t, pi;
    float *coef32;
@@ -95,7 +96,7 @@ static void gencoef()		/* gen coef for N=32 (31 coefs) */
 void sbt_init()
 {
    int i;
-   static int first_pass = 1;
+   static MP3_TLS int first_pass = 1;
 
    if (first_pass)
    {

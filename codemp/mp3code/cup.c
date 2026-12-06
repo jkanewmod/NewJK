@@ -93,6 +93,7 @@ IN_OUT structure returns:
 *******************************************************************/
 
 
+#include "mp3tls.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <float.h>
@@ -111,10 +112,10 @@ not cause a memory access violation (protection fault)
 /*====================================================================*/
 /*----------------*/
 //@@@@ This next one (decinfo) is ok:
-DEC_INFO decinfo;		/* global for Layer III */	// only written into by decode init funcs, then copied to stack struct higher up
+MP3_TLS DEC_INFO decinfo;		/* global for Layer III */	// only written into by decode init funcs, then copied to stack struct higher up
 
 /*----------------*/
-static float look_c_value[18];	/* built by init */	// effectively constant
+static MP3_TLS float look_c_value[18];	/* built by init */	// effectively constant
 
 /*----------------*/
 ////@@@@static int pMP3Stream->outbytes;		// !!!!!!!!!!!!!!?
@@ -143,21 +144,21 @@ static const int bat_bit_master[] =
 /*----------------*/
 ////@@@@static int nbat[4] = {3, 8, 12, 7};	// !!!!!!!!!!!!! not constant!!!!
 ////@@@@static int bat[4][16];	// built as constant, but built according to header type (sigh)
-static int ballo[64];		/* set by unpack_ba */					// scratchpad
-static unsigned int samp_dispatch[66];	/* set by unpack_ba */		// scratchpad?
-static float c_value[64];	/* set by unpack_ba */					// scratchpad
+static MP3_TLS int ballo[64];		/* set by unpack_ba */					// scratchpad
+static MP3_TLS unsigned int samp_dispatch[66];	/* set by unpack_ba */		// scratchpad?
+static MP3_TLS float c_value[64];	/* set by unpack_ba */					// scratchpad
 
 /*----------------*/
-static unsigned int sf_dispatch[66];	/* set by unpack_ba */		// scratchpad?
-static float sf_table[64];		// effectively constant
+static MP3_TLS unsigned int sf_dispatch[66];	/* set by unpack_ba */		// scratchpad?
+static MP3_TLS float sf_table[64];		// effectively constant
 ////@@@@ static float cs_factor[3][64];
 
 /*----------------*/
 ////@@@@FINDME - groan....  (I shoved a *2 in just in case it needed it for stereo. This whole thing is crap now
-float sample[2304*2];		/* global for use by Later 3 */	// !!!!!!!!!!!!!!!!!!!!!! // scratchpad?
-static signed char group3_table[32][3];		// effectively constant
-static signed char group5_table[128][3];	// effectively constant
-static signed short group9_table[1024][3];	// effectively constant
+MP3_TLS float sample[2304*2];		/* global for use by Later 3 */	// !!!!!!!!!!!!!!!!!!!!!! // scratchpad?
+static MP3_TLS signed char group3_table[32][3];		// effectively constant
+static MP3_TLS signed char group5_table[128][3];	// effectively constant
+static MP3_TLS signed short group9_table[1024][3];	// effectively constant
 
 /*----------------*/
 
@@ -169,16 +170,16 @@ void sbt_dual(float *sample, short *pcm, int n);
 
 typedef IN_OUT(*AUDIO_DECODE_ROUTINE) (unsigned char *bs, signed short *pcm);
 IN_OUT L2audio_decode(unsigned char *bs, signed short *pcm);
-static AUDIO_DECODE_ROUTINE audio_decode_routine = L2audio_decode;
+static MP3_TLS AUDIO_DECODE_ROUTINE audio_decode_routine = L2audio_decode;
 
 /*======================================================================*/
 /*======================================================================*/
 /* get bits from bitstream in endian independent way */
 ////@@@@ FINDME - this stuff doesn't appear to be used by any of our samples (phew)
-static unsigned char *bs_ptr;
-static unsigned long bitbuf;
-static int bits;
-static long bitval;
+static MP3_TLS unsigned char *bs_ptr;
+static MP3_TLS unsigned long bitbuf;
+static MP3_TLS int bits;
+static MP3_TLS long bitval;
 
 /*------------- initialize bit getter -------------*/
 static void load_init(unsigned char *buf)
@@ -491,7 +492,7 @@ static void unpack_samp()	/* unpack samples */
 
 }
 /*-------------------------------------------------------------------------*/
-unsigned char *gpNextByteAfterData = NULL;
+MP3_TLS unsigned char *gpNextByteAfterData = NULL;
 IN_OUT audio_decode(unsigned char *bs, signed short *pcm, unsigned char *pNextByteAfterData)
 {
 	gpNextByteAfterData = pNextByteAfterData;	// sigh....

@@ -1625,6 +1625,7 @@ static qboolean R_LoadMD3 (model_t *mod, int lod, void *buffer, const char *mod_
 ** RE_BeginRegistration
 */
 void RE_BeginRegistration( glconfig_t *glconfigOut ) {
+	R_PredecodeReset( qfalse );
 
 	R_Init();
 

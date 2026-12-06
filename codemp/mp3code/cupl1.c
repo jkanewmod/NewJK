@@ -39,7 +39,7 @@ static const int bat_bit_masterL1[] =
    0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16
 };
 ////@@@@static float *pMP3Stream->cs_factorL1 = &pMP3Stream->cs_factor[0];	// !!!!!!!!!!!!!!!!
-static float look_c_valueL1[16];	// effectively constant
+static MP3_TLS float look_c_valueL1[16];	// effectively constant
 ////@@@@static int nbatL1 = 32;
 
 /*======================================================================*/
@@ -226,7 +226,7 @@ int L1audio_decode_init(MPEG_HEAD * h, int framebytes_arg,
 			int freq_limit)
 {
    int i, k;
-   static int first_pass = 1;
+   static MP3_TLS int first_pass = 1;
    long samprate;
    int limit;
    long step;

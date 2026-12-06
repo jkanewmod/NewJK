@@ -1260,6 +1260,8 @@ RE_Shutdown
 void RE_Shutdown( qboolean destroyWindow, qboolean restarting ) {
 	vk_debug("RE_Shutdown( %i, %i )\n", destroyWindow, restarting);
 
+	R_PredecodeReset( qtrue );
+
 	for (size_t i = 0; i < numCommands; i++)
 		ri.Cmd_RemoveCommand(commands[i].cmd);
 
@@ -1267,7 +1269,8 @@ void RE_Shutdown( qboolean destroyWindow, qboolean restarting ) {
 	R_ShutdownFonts();
 
 	// contains vulkan resources/state, reinitialized on a map change.
-	//if (tr.registered) {
+	// skipped when initialization failed before the device and its functions existed
+	if ( vk.device != VK_NULL_HANDLE && qvkDeviceWaitIdle ) {
 
 		if (destroyWindow){
 			//vk_delete_textures();
@@ -1276,9 +1279,13 @@ void RE_Shutdown( qboolean destroyWindow, qboolean restarting ) {
 				SaveGhoul2InfoArray();
 		}
 
-		vk_delete_textures();
-		vk_release_resources();
-	//}
+		if ( !destroyWindow && vk_keep_textures() ) {
+			vk_release_resources( qtrue );
+		} else {
+			vk_delete_textures();
+			vk_release_resources( qfalse );
+		}
+	}
 
 	//vk_release_resources(); not merged yet (https://github.com/ec-/Quake3e/commit/d31b84ebf2ab702686e98dff40b7673473026b30)
 
@@ -1408,6 +1415,7 @@ int C_GetLevel( void )
 void C_LevelLoadEnd( void )
 {
 	CModelCache->LevelLoadEnd( qfalse );
+	R_ImagesLevelLoadEnd();
 	ri.SND_RegisterAudio_LevelLoadEnd( qfalse );
 	ri.S_RestartMusic();
 }
@@ -1681,6 +1689,7 @@ Q_EXPORT refexport_t* QDECL GetRefAPI( int apiVersion, refimport_t *rimp ) {
 	//re.G2VertSpaceServer	= G2VertSpaceServer;
 
 	re.ext.Font_StrLenPixels				= RE_Font_StrLenPixelsNew;
+	re.ext.ImageHints						= RE_ImageHints;
 	re.ext.GetFrustum                       = RE_GetFrustum;
 	re.ext.GetViewPosition                  = RE_GetViewPosition;
 

@@ -529,7 +529,6 @@ Also called by Com_Error
 =================
 */
 void CL_FlushMemory( void ) {
-
 	// shutdown all the client stuff
 	CL_ShutdownAll( qfalse );
 
@@ -768,6 +767,8 @@ CL_RequestMotd
 
 ===================
 */
+static qboolean cl_motdPending;	// asked for by connect, sent once the first connect packet is out
+
 void CL_RequestMotd( void ) {
 	netadr_t	to;
 	int			i;
@@ -908,8 +909,8 @@ void CL_Connect_f( void ) {
 
 	Cvar_Set("ui_singlePlayerActive", "0");
 
-	// fire a message off to the motd server
-	CL_RequestMotd();
+	// the motd request resolves a host name, which can block: it goes out after the first connect packet
+	cl_motdPending = qtrue;
 
 	// clear any previous "server full" type messages
 	clc.serverMessage[0] = 0;
@@ -1683,6 +1684,11 @@ void CL_CheckForResend( void ) {
 
 	default:
 		Com_Error( ERR_FATAL, "CL_CheckForResend: bad cls.state" );
+	}
+
+	if ( cl_motdPending ) {
+		cl_motdPending = qfalse;
+		CL_RequestMotd();
 	}
 }
 
@@ -2489,6 +2495,19 @@ CL_InitRenderer
 void CL_InitRenderer( void ) {
 	// this sets up the renderer and calls R_Init
 	re->BeginRegistration( &cls.glconfig );
+	if ( re->ext.ImageHints ) {
+		char list[MAX_QPATH] = "menu";
+		if ( cls.state > CA_CONNECTED && cls.state != CA_CINEMATIC ) {
+			Com_sprintf( list, sizeof( list ), "load_%s",
+				Info_ValueForKey( cl.gameState.stringData + cl.gameState.stringOffsets[CS_SERVERINFO], "mapname" ) );
+			for ( char *c = list; *c; c++ ) {
+				if ( !isalnum( (unsigned char)*c ) && *c != '_' && *c != '-' ) {
+					*c = '_';
+				}
+			}
+		}
+		re->ext.ImageHints( list );
+	}
 
 	// load character sets
 	cls.consoleFonts[0][0][0] = re->RegisterShaderNoMip("gfx/2d/charsgrid_med");
@@ -2549,6 +2568,9 @@ void CL_StartHunkUsers( void ) {
 	if ( !cls.uiStarted ) {
 		cls.uiStarted = qtrue;
 		CL_InitUI();
+	}
+	if ( re->ext.ImageHints && !( cls.state > CA_CONNECTED && cls.state != CA_CINEMATIC ) ) {
+		re->ext.ImageHints( NULL );
 	}
 }
 
@@ -2815,6 +2837,11 @@ void CL_InitRef( void ) {
 	ri.VK_GetInstanceProcAddress = WIN_VK_GetInstanceProcAddress;
 	ri.VK_createSurfaceImpl = WIN_VK_createSurfaceImpl;
 	ri.VK_destroyWindow = WIN_VK_destroyWindow;
+	ri.FS_SearchIdentity = FS_SearchIdentity;
+	ri.FS_LooseReadCount = FS_LooseReadCount;
+	ri.FS_LooseFileExists = FS_LooseFileExists;
+	ri.FS_Prefetch = FS_Prefetch;
+	ri.FS_PrefetchClear = FS_PrefetchClear;
 
 	ri.CM_GetCachedMapDiskImage = CM_GetCachedMapDiskImage;
 	ri.CM_SetCachedMapDiskImage = CM_SetCachedMapDiskImage;

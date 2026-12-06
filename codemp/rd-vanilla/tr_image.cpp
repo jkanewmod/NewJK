@@ -1096,6 +1096,7 @@ image_t	*R_FindImageFile( const char *name, qboolean mipmap, qboolean allowPicmi
 	if(glConfig.clampToEdgeAvailable && glWrapClampMode == GL_CLAMP) {
 		glWrapClampMode = GL_CLAMP_TO_EDGE;
 	}
+	R_PredecodeNote( name, -1 );
 
 	image = R_FindImageFile_NoLoad(name, mipmap, allowPicmip, allowTC, glWrapClampMode );
 	if (image) {
@@ -1124,6 +1125,28 @@ image_t	*R_FindImageFile( const char *name, qboolean mipmap, qboolean allowPicmi
 	return image;
 }
 
+
+// hint for an image a lookup would have to read
+void R_PredecodeImage( const char *name )
+{
+	if ( !name || !name[0] || name[0] == '*' || name[0] == '$' ) {
+		return;
+	}
+	if ( AllocatedImages.find( GenerateImageMappingName( name ) ) != AllocatedImages.end() ) {
+		return;
+	}
+	R_PredecodeHint( name );
+}
+
+// NULL ends and saves the list, "" drops it
+void RE_ImageHints( const char *list )
+{
+	if ( list && list[0] ) {
+		R_PredecodeListBegin( list, R_PredecodeImage );
+	} else {
+		R_PredecodeListEnd( (qboolean)!list );
+	}
+}
 
 /*
 ================

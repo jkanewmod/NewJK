@@ -6,6 +6,7 @@
 #ifndef MP3STRUCT_H
 #define MP3STRUCT_H
 
+#include "mp3tls.h"
 #include "small_header.h"	// for SAMPLE and IN_OUT
 #include "qcommon/q_shared.h"
 
@@ -127,8 +128,8 @@ typedef struct
 } MP3STREAM, *LP_MP3STREAM;
 
 
-extern LP_MP3STREAM pMP3Stream;
-extern int bFastEstimateOnly;
+extern MP3_TLS LP_MP3STREAM pMP3Stream;
+extern MP3_TLS int bFastEstimateOnly;
 
 #endif	// #ifndef MP3STRUCT_H
 

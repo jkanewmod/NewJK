@@ -517,6 +517,62 @@ LOAD/UNLOAD DLL
 //file back out again so it can be loaded is a library. If the read
 //fails then the dll is probably not in the pk3 and we are running
 //a pure server -rww
+// An unchanged module keeps one unpacked copy, which loads much faster than a new temp file each time.
+static char *Sys_ReuseUnpackedDLL( const char *name, const void *data, long len )
+{
+	char dir[MAX_PATH], path[MAX_PATH];
+	const char *base = name;
+	for ( const char *p = name; *p; p++ )
+	{
+		if ( *p == '/' || *p == '\\' )
+			base = p + 1;
+	}
+
+	DWORD n = GetTempPathA( sizeof( dir ), dir );
+	if ( !n || n >= sizeof( dir ) || n + strlen( base ) + 10 >= sizeof( path ) )
+		return NULL;
+	Com_sprintf( path, sizeof( path ), "%sOJK-%s.tmp", dir, base );
+
+	// a second instance of a loaded module needs a file of its own
+	if ( GetModuleHandleA( path ) )
+		return NULL;
+
+	bool same = false;
+	HANDLE f = CreateFileA( path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL );
+	if ( f != INVALID_HANDLE_VALUE )
+	{
+		if ( GetFileSize( f, NULL ) == (DWORD)len )
+		{
+			void *cur = Z_Malloc( len, TAG_TEMP_WORKSPACE, qfalse );
+			DWORD got = 0;
+			same = ReadFile( f, cur, (DWORD)len, &got, NULL ) && got == (DWORD)len && !memcmp( cur, data, len );
+			Z_Free( cur );
+		}
+		CloseHandle( f );
+	}
+
+	if ( !same )
+	{
+		// fails if another process has this copy loaded; the caller then writes a temp file as before
+		f = CreateFileA( path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL );
+		if ( f == INVALID_HANDLE_VALUE )
+			return NULL;
+		DWORD put = 0;
+		const bool ok = WriteFile( f, data, (DWORD)len, &put, NULL ) && put == (DWORD)len;
+		CloseHandle( f );
+		if ( !ok )
+		{
+			DeleteFileA( path );
+			return NULL;
+		}
+	}
+
+	const size_t size = strlen( path ) + 1;
+	char *out = (char *)Z_Malloc( size, TAG_FILESYS );
+	Q_strncpyz( out, path, size );
+	return out;
+}
+
 UnpackDLLResult Sys_UnpackDLL(const char *name)
 {
 	UnpackDLLResult result = {};
@@ -527,8 +583,8 @@ UnpackDLLResult Sys_UnpackDLL(const char *name)
 	{
 		if (FS_FileIsInPAK(name, NULL) == 1)
 		{
-			char *tempFileName;
-			if ( FS_WriteToTemporaryFile(data, len, &tempFileName) )
+			char *tempFileName = Sys_ReuseUnpackedDLL( name, data, len );
+			if ( tempFileName || FS_WriteToTemporaryFile(data, len, &tempFileName) )
 			{
 				result.tempDLLPath = tempFileName;
 				result.succeeded = true;

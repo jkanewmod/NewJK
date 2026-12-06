@@ -210,17 +210,26 @@ typedef struct pack_s {
 	unzFile			handle;						// handle to zip file
 	int				checksum;					// regular checksum
 	int				pure_checksum;				// checksum for pure
+	int				*headerLongs;				// [0] is the checksum feed, then one crc per file
+	int				numHeaderLongs;
 	int				numfiles;					// number of files in pk3
 	int				referenced;					// referenced file flags
 	int				hashSize;					// hash table size (power of 2)
 	fileInPack_t*	*hashTable;					// hash table
 	fileInPack_t*	buildBuffer;				// buffer with the filenames etc.
+	int				*sortedFiles;				// buildBuffer indices in name order, made by the first listing
 } pack_t;
 
 typedef struct directory_s {
 	char		path[MAX_OSPATH];		// c:\jediacademy\gamedata
 	char		fullpath[MAX_OSPATH];	// c:\jediacademy\gamedata\base
 	char		gamedir[MAX_OSPATH];	// base
+	// top-level folders looked for this frame; files under a missing one are not probed
+	int			topGen;
+	int			topFrame;
+	int			numTops;
+	char		tops[48][24];
+	qboolean	topExists[48];
 } directory_t;
 
 typedef struct searchpath_s {
@@ -228,6 +237,7 @@ typedef struct searchpath_s {
 
 	pack_t		*pack;		// only one of pack / dir will be non NULL
 	directory_t	*dir;
+	int			order;		// position before any pure reordering
 } searchpath_t;
 
 static char		fs_gamedir[MAX_OSPATH];	// this will be a single file name with no separators
@@ -255,6 +265,9 @@ static int			fs_packFiles = 0;		// total number of files in packs
 
 static int			fs_fakeChkSum;
 static int			fs_checksumFeed;
+static int			fs_looseReadCount;
+static int			fs_searchIdentity;
+static qboolean		fs_searchIdentityValid;	// cleared by everything that changes the search path or the server pak list
 
 /*
 	PBR content packs (rd-rend2 only) replace stock diffuse textures with alpha-stripped
@@ -292,6 +305,7 @@ typedef struct fileHandleData_s {
 	int			zipFilePos;
 	int			zipFileLen;
 	qboolean	zipFile;
+	pack_t		*zipPak;
 	char		name[MAX_ZPATH];
 } fileHandleData_t;
 
@@ -317,6 +331,7 @@ static char	*fs_serverReferencedPakNames[MAX_SEARCH_PATHS];		// pk3 names
 // much guaranteed to not need more than 8 temp files at a time.
 static int		fs_temporaryFileWriteIdx = 0;
 static char		fs_temporaryFileNames[8][MAX_OSPATH];
+static void		FS_SweepTemporaryFiles( void );
 #endif
 
 // last valid game folder used
@@ -383,7 +398,8 @@ qboolean FS_PakIsPure( pack_t *pack ) {
 return a hash value for the filename
 ================
 */
-static long FS_HashFileName( const char *fname, int hashSize ) {
+// the hash before it is cut to a table size, so one lookup hashes the name once for all paks
+static long FS_HashFileNameFull( const char *fname ) {
 	int		i;
 	long	hash;
 	char	letter;
@@ -399,8 +415,11 @@ static long FS_HashFileName( const char *fname, int hashSize ) {
 		i++;
 	}
 	hash = (hash ^ (hash >> 10) ^ (hash >> 20));
-	hash &= (hashSize-1);
 	return hash;
+}
+
+static long FS_HashFileName( const char *fname, int hashSize ) {
+	return FS_HashFileNameFull( fname ) & (hashSize-1);
 }
 
 static fileHandle_t FS_HandleForFile(void) {
@@ -555,8 +574,13 @@ FS_CreatePath
 Creates any directories needed to store the given filename
 ============
 */
+static int fs_topGen = 1;	// changes whenever a folder may have been created
+extern int com_frameNumber;
+
 qboolean FS_CreatePath (char *OSPath) {
 	char	*ofs;
+
+	fs_topGen++;
 	char	path[MAX_OSPATH];
 
 	// make absolutely sure that it can't back up the path
@@ -1454,6 +1478,27 @@ static void FS_TagPBRAssets( pack_t *pack, fileInPack_t *buildBuffer, int numFil
 		return;
 	}
 
+	// a PBR asset is a material map or an image that has one beside it in this pak, so a pak without
+	// any image named like a material map has none
+	qboolean anySibling = qfalse;
+	for ( int i = 0; i < numFiles && !anySibling; i++ ) {
+		const char *name = buildBuffer[i].name;
+		if ( !FS_CouldBePBRAsset( name ) ) {
+			continue;
+		}
+		size_t baseLen = strlen( name ) - 4;	// every image extension is a dot and three letters
+		for ( size_t s = 0; s < FS_NUM_PBR_SIBLING_SUFFIXES; s++ ) {
+			size_t suffixLen = strlen( FS_PBR_SIBLING_SUFFIXES[s] );
+			if ( baseLen >= suffixLen && !Q_stricmpn( name + baseLen - suffixLen, FS_PBR_SIBLING_SUFFIXES[s], (int)suffixLen ) ) {
+				anySibling = qtrue;
+				break;
+			}
+		}
+	}
+	if ( !anySibling ) {
+		return;
+	}
+
 	for ( int i = 0; i < numFiles; i++ ) {
 		if ( FS_CouldBePBRAsset( buildBuffer[i].name ) ) {
 			buildBuffer[i].isPBRAsset = FS_ClassifyPBRAsset( buildBuffer[i].name, FS_PackHasFileCallback, pack );
@@ -1495,6 +1540,62 @@ extern qboolean		com_fullyInitialized;
 static qboolean FS_IsGeneratedSkin( const char *filename ) {
 	return (qboolean)( !Q_stricmpn( filename, "models/players/_truehitbox/model_", 33 )
 		|| !Q_stricmpn( filename, "models/players/_truehitbox/skins/", 33 ) );
+}
+
+// qtrue if filename is inside a top-level folder that this search directory does not have
+static qboolean FS_TopFolderMissing( directory_t *dir, const char *filename ) {
+	const char *s = filename;
+	while ( *s && *s != '/' && *s != '\\' ) {
+		s++;
+	}
+	const size_t n = s - filename;
+	if ( !*s || !n || n >= sizeof( dir->tops[0] ) ) {
+		return qfalse;
+	}
+
+	if ( dir->topGen != fs_topGen || dir->topFrame != com_frameNumber ) {
+		dir->topGen = fs_topGen;
+		dir->topFrame = com_frameNumber;
+		dir->numTops = 0;
+	}
+	for ( int i = 0; i < dir->numTops; i++ ) {
+		if ( !strncmp( dir->tops[i], filename, n ) && !dir->tops[i][n] ) {
+			return (qboolean)!dir->topExists[i];
+		}
+	}
+
+	char top[sizeof( dir->tops[0] )];
+	Com_Memcpy( top, filename, n );
+	top[n] = 0;
+	struct stat st;
+	const qboolean exists = (qboolean)( stat( FS_BuildOSPath( dir->path, dir->gamedir, top ), &st ) == 0 );
+	if ( dir->numTops < (int)ARRAY_LEN( dir->tops ) ) {
+		Com_Memcpy( dir->tops[dir->numTops], top, n + 1 );
+		dir->topExists[dir->numTops++] = exists;
+	}
+	return (qboolean)!exists;
+}
+
+// qtrue if a read of this name would find it in a folder (before or after the pk3s)
+qboolean FS_LooseFileExists( const char *filename ) {
+	if ( fs_numServerPaks ) {
+		const int l = (int)strlen( filename );
+		if ( !FS_IsExt( filename, ".cfg", l ) && !FS_IsExt( filename, ".fcf", l ) && !FS_IsExt( filename, ".menu", l ) &&
+			!FS_IsExt( filename, ".game", l ) && !FS_IsExt( filename, ".dat", l ) && !FS_IsDemoExt( filename, l ) &&
+			!FS_IsGeneratedSkin( filename ) ) {
+			return qfalse;
+		}
+	}
+	for ( searchpath_t *search = fs_searchpaths; search; search = search->next ) {
+		struct stat st;
+		if ( !search->dir || FS_TopFolderMissing( search->dir, filename ) ) {
+			continue;
+		}
+		if ( stat( FS_BuildOSPath( search->dir->path, search->dir->gamedir, filename ), &st ) == 0 ) {
+			return qtrue;
+		}
+	}
+	return qfalse;
 }
 
 long FS_FOpenFileRead( const char *filename, fileHandle_t *file, qboolean uniqueFILE ) {
@@ -1562,6 +1663,8 @@ long FS_FOpenFileRead( const char *filename, fileHandle_t *file, qboolean unique
 	//
 	qboolean bFasterToReOpenUsingNewLocalFile = qfalse;
 
+	const long fullHash = FS_HashFileNameFull( filename );
+
 	do
 	{
 		bFasterToReOpenUsingNewLocalFile = qfalse;
@@ -1569,7 +1672,7 @@ long FS_FOpenFileRead( const char *filename, fileHandle_t *file, qboolean unique
 		for ( search = fs_searchpaths ; search ; search = search->next ) {
 			//
 			if ( search->pack ) {
-				hash = FS_HashFileName(filename, search->pack->hashSize);
+				hash = fullHash & (search->pack->hashSize-1);
 			}
 			// is the element a pak file?
 			if ( search->pack && search->pack->hashTable[hash] ) {
@@ -1644,7 +1747,7 @@ long FS_FOpenFileRead( const char *filename, fileHandle_t *file, qboolean unique
 
 						if ( uniqueFILE ) {
 							// open a new file on the pakfile
-							fsh[*file].handleFiles.file.z = unzOpen (pak->pakFilename);
+							fsh[*file].handleFiles.file.z = unzReOpen( pak->pakFilename, pak->handle );
 							if (fsh[*file].handleFiles.file.z == NULL) {
 								Com_Error (ERR_FATAL, "Couldn't open %s", pak->pakFilename);
 							}
@@ -1653,6 +1756,7 @@ long FS_FOpenFileRead( const char *filename, fileHandle_t *file, qboolean unique
 						}
 						Q_strncpyz( fsh[*file].name, filename, sizeof( fsh[*file].name ) );
 						fsh[*file].zipFile = qtrue;
+						fsh[*file].zipPak = pak;
 
 						// set the file position in the zip file (also sets the current file info)
 						unzSetOffset(fsh[*file].handleFiles.file.z, pakFile->pos);
@@ -1718,7 +1822,7 @@ long FS_FOpenFileRead( const char *filename, fileHandle_t *file, qboolean unique
 
 				dir = search->dir;
 
-				if ( FS_ShouldBlockPBRAssets() && FS_CouldBePBRAsset( filename ) && FS_IsPBRAssetFile( search, filename ) ) {
+				if ( FS_TopFolderMissing( dir, filename ) ) {
 					continue;
 				}
 
@@ -1726,6 +1830,17 @@ long FS_FOpenFileRead( const char *filename, fileHandle_t *file, qboolean unique
 				fsh[*file].handleFiles.file.o = fopen (netpath, "rb");
 				if ( !fsh[*file].handleFiles.file.o ) {
 					continue;
+				}
+				fs_looseReadCount++;
+
+				// only a file that exists needs the PBR sibling probes
+				if ( FS_ShouldBlockPBRAssets() && FS_CouldBePBRAsset( filename ) ) {
+					if ( FS_IsPBRAssetFile( search, filename ) ) {
+						fclose( fsh[*file].handleFiles.file.o );
+						fsh[*file].handleFiles.file.o = 0;
+						continue;
+					}
+					netpath = FS_BuildOSPath( dir->path, dir->gamedir, filename );	// the probes reuse the path buffers
 				}
 
 				if ( !FS_IsExt( filename, ".cfg", l ) &&		// for config files
@@ -2143,6 +2258,349 @@ Filename are relative to the quake search path
 a null buffer will just return the file length without loading
 ============
 */
+#ifndef DEDICATED
+/*
+image files a load is about to read are read and unpacked ahead on a thread of their own.
+the main thread only guesses the pk3 entry a name comes from, from the in-memory tables; FS_ReadFile
+still opens the file the normal way and takes the bytes only when they came from that same entry.
+the thread uses its own FILE handles and zlib stream, nothing of the zone or the zip reader.
+*/
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <zlib.h>
+
+#define FS_PF_AHEAD		( 24 * 1024 * 1024 )	// unpacked bytes read but not yet taken
+#define FS_PF_CHUNK		( 256 * 1024 )			// one read call, so other reads wait behind at most this
+#define FS_PF_MAXFILE	( 32 * 1024 * 1024 )
+#define FS_PF_FILES		4
+
+enum { PF_QUEUED, PF_READING, PF_READY, PF_FAILED };
+
+struct fsPrefetch_t {
+	std::string		key, pak;
+	unsigned long	pos, len;
+	int				state;
+	byte			*data;
+};
+
+struct fsPrefetchState_t {
+	std::mutex					mutex;
+	std::condition_variable		work, done;
+	std::thread					thread;
+	bool						running, quit;
+	std::deque<fsPrefetch_t *>	queue[2];		// urgent first, then list order
+	std::unordered_map<std::string, fsPrefetch_t *>	entries;
+	size_t						ahead;
+	FILE						*files[FS_PF_FILES];	// the thread's own pk3 handles
+	std::string					fileNames[FS_PF_FILES];
+	int							nextFile;
+};
+
+static fsPrefetchState_t *fs_pf;
+
+static std::string FS_PrefetchKey( const char *pak, unsigned long pos ) {
+	return std::string( pak ) + ':' + std::to_string( pos );
+}
+
+// 1: qpath comes from a pk3 entry, 0: from nowhere, -1: from a loose file, or a name not to read ahead
+static int FS_PrefetchLocate( const char *filename, pack_t **pakOut, fileInPack_t **fileOut ) {
+	if ( filename[0] == '/' || filename[0] == '\\' ) {
+		filename++;
+	}
+	if ( strstr( filename, ".." ) || strstr( filename, "::" ) || strstr( filename, "q3key" ) || Q_stristr( filename, ".rcon" ) ||
+		!Q_stricmp( filename, "autoexec.cfg" ) || !Q_stricmp( filename, Q3CONFIG_CFG ) ) {
+		return -1;
+	}
+	const long fullHash = FS_HashFileNameFull( filename );
+	const int l = (int)strlen( filename );
+	for ( searchpath_t *search = fs_searchpaths; search; search = search->next ) {
+		if ( search->pack ) {
+			pack_t *pak = search->pack;
+			fileInPack_t *pakFile = pak->hashTable[fullHash & ( pak->hashSize - 1 )];
+			if ( !pakFile || !FS_PakIsPure( pak ) ) {
+				continue;
+			}
+			for ( ; pakFile; pakFile = pakFile->next ) {
+				if ( !FS_FilenameCompare( pakFile->name, filename ) && !( pakFile->isPBRAsset && FS_ShouldBlockPBRAssets() ) ) {
+					*pakOut = pak;
+					*fileOut = pakFile;
+					return 1;
+				}
+			}
+		} else if ( search->dir ) {
+			struct stat st;
+			if ( fs_numServerPaks && !FS_IsExt( filename, ".cfg", l ) && !FS_IsExt( filename, ".fcf", l ) && !FS_IsExt( filename, ".menu", l ) &&
+				!FS_IsExt( filename, ".game", l ) && !FS_IsExt( filename, ".dat", l ) && !FS_IsDemoExt( filename, l ) &&
+				!FS_IsGeneratedSkin( filename ) ) {
+				continue;
+			}
+			if ( FS_TopFolderMissing( search->dir, filename ) ) {
+				continue;
+			}
+			if ( stat( FS_BuildOSPath( search->dir->path, search->dir->gamedir, filename ), &st ) == 0 ) {
+				return -1;
+			}
+		}
+	}
+	return 0;
+}
+
+static unsigned FS_PrefetchU16( const byte *p ) {
+	return p[0] | ( p[1] << 8 );
+}
+
+static unsigned long FS_PrefetchU32( const byte *p ) {
+	return (unsigned long)p[0] | ( (unsigned long)p[1] << 8 ) | ( (unsigned long)p[2] << 16 ) | ( (unsigned long)p[3] << 24 );
+}
+
+// reader thread only; FS_PrefetchClear closes these while no read is in flight
+static FILE *FS_PrefetchFile( const std::string &pak ) {
+	for ( int i = 0; i < FS_PF_FILES; i++ ) {
+		if ( fs_pf->files[i] && fs_pf->fileNames[i] == pak ) {
+			return fs_pf->files[i];
+		}
+	}
+	const int i = fs_pf->nextFile;
+	fs_pf->nextFile = ( i + 1 ) % FS_PF_FILES;
+	if ( fs_pf->files[i] ) {
+		fclose( fs_pf->files[i] );
+	}
+	fs_pf->files[i] = fopen( pak.c_str(), "rb" );
+	fs_pf->fileNames[i] = pak;
+	return fs_pf->files[i];
+}
+
+static bool FS_PrefetchReadAt( FILE *f, unsigned long offset, byte *buf, size_t n ) {
+	if ( fseek( f, (long)offset, SEEK_SET ) ) {
+		return false;
+	}
+	while ( n ) {
+		const size_t c = n < FS_PF_CHUNK ? n : FS_PF_CHUNK;
+		if ( fread( buf, 1, c, f ) != c ) {
+			return false;
+		}
+		buf += c;
+		n -= c;
+	}
+	return true;
+}
+
+// the entry's bytes, checked against its crc, or NULL
+static byte *FS_PrefetchRead( const fsPrefetch_t *e ) {
+	FILE *f = FS_PrefetchFile( e->pak );
+	byte *cd = (byte *)malloc( 46 + 30 );
+	byte *lh = cd + 46;
+	byte *out = NULL, *in = NULL;
+	bool ok = f && FS_PrefetchReadAt( f, e->pos, cd, 46 ) && FS_PrefetchU32( cd ) == 0x02014b50;
+	const unsigned method = ok ? FS_PrefetchU16( cd + 10 ) : 0;
+	const unsigned long crc = ok ? FS_PrefetchU32( cd + 16 ) : 0, csize = ok ? FS_PrefetchU32( cd + 20 ) : 0;
+	const unsigned long usize = ok ? FS_PrefetchU32( cd + 24 ) : 0, local = ok ? FS_PrefetchU32( cd + 42 ) : 0;
+	ok = ok && usize == e->len && ( ( method == Z_DEFLATED && csize <= usize + usize / 4 + 1024 ) || ( method == 0 && csize == usize ) );
+	ok = ok && FS_PrefetchReadAt( f, local, lh, 30 ) && FS_PrefetchU32( lh ) == 0x04034b50;
+	if ( ok ) {
+		out = (byte *)malloc( usize );
+		in = method ? (byte *)malloc( csize ? csize : 1 ) : out;
+		ok = out && in && FS_PrefetchReadAt( f, local + 30 + FS_PrefetchU16( lh + 26 ) + FS_PrefetchU16( lh + 28 ), in, csize );
+	}
+	if ( ok && method ) {
+		z_stream z;
+		memset( &z, 0, sizeof( z ) );
+		ok = inflateInit2( &z, -MAX_WBITS ) == Z_OK;
+		if ( ok ) {
+			z.next_in = in;
+			z.avail_in = (uInt)csize;
+			z.next_out = out;
+			z.avail_out = (uInt)usize;
+			ok = inflate( &z, Z_FINISH ) == Z_STREAM_END && z.total_out == usize;
+			inflateEnd( &z );
+		}
+	}
+	ok = ok && crc32( 0L, out, (uInt)usize ) == crc;
+	if ( in != out ) {
+		free( in );
+	}
+	free( cd );
+	if ( !ok ) {
+		free( out );
+		return NULL;
+	}
+	return out;
+}
+
+static void FS_PrefetchThread( void ) {
+	std::unique_lock<std::mutex> lock( fs_pf->mutex );
+	for ( ;; ) {
+		while ( !fs_pf->quit && fs_pf->queue[0].empty() && ( fs_pf->queue[1].empty() || fs_pf->ahead >= FS_PF_AHEAD ) ) {
+			fs_pf->work.wait( lock );
+		}
+		if ( fs_pf->quit ) {
+			return;
+		}
+		std::deque<fsPrefetch_t *> &q = fs_pf->queue[0].empty() ? fs_pf->queue[1] : fs_pf->queue[0];
+		fsPrefetch_t *e = q.front();
+		q.pop_front();
+		e->state = PF_READING;
+		fs_pf->ahead += e->len;
+		lock.unlock();
+		byte *data = FS_PrefetchRead( e );
+		lock.lock();
+		e->data = data;
+		e->state = data ? PF_READY : PF_FAILED;
+		if ( !data ) {
+			fs_pf->ahead -= e->len;
+		}
+		fs_pf->done.notify_all();
+	}
+}
+
+static void FS_PrefetchUnqueue( fsPrefetch_t *e ) {
+	for ( int i = 0; i < 2; i++ ) {
+		for ( auto q = fs_pf->queue[i].begin(); q != fs_pf->queue[i].end(); ++q ) {
+			if ( *q == e ) {
+				fs_pf->queue[i].erase( q );
+				return;
+			}
+		}
+	}
+}
+
+// queue the file qpath resolves to for reading ahead; an urgent one goes ahead of the rest.
+// 1: in a pk3, 0: not found, -1: a loose file wins
+int FS_Prefetch( const char *qpath, qboolean urgent ) {
+	pack_t *pak;
+	fileInPack_t *pakFile;
+
+	if ( !fs_searchpaths || !qpath || !qpath[0] ) {
+		return 0;
+	}
+	const int where = FS_PrefetchLocate( qpath, &pak, &pakFile );
+	if ( where != 1 || !pakFile->len || pakFile->len > FS_PF_MAXFILE ) {
+		return where;
+	}
+	if ( !fs_pf ) {
+		fs_pf = new fsPrefetchState_t();
+	}
+	std::string key = FS_PrefetchKey( pak->pakFilename, pakFile->pos );
+	std::lock_guard<std::mutex> lock( fs_pf->mutex );
+	auto it = fs_pf->entries.find( key );
+	if ( it != fs_pf->entries.end() ) {
+		if ( urgent && it->second->state == PF_QUEUED ) {
+			FS_PrefetchUnqueue( it->second );
+			fs_pf->queue[0].push_back( it->second );
+			fs_pf->work.notify_one();	// the reader may be waiting at the read-ahead limit
+		}
+		return 1;
+	}
+	if ( !fs_pf->running ) {
+		fs_pf->quit = false;
+		fs_pf->thread = std::thread( FS_PrefetchThread );
+		fs_pf->running = true;
+	}
+	fsPrefetch_t *e = new fsPrefetch_t();
+	e->key = key;
+	e->pak = pak->pakFilename;
+	e->pos = pakFile->pos;
+	e->len = pakFile->len;
+	e->state = PF_QUEUED;
+	e->data = NULL;
+	fs_pf->entries[key] = e;
+	fs_pf->queue[urgent ? 0 : 1].push_back( e );
+	fs_pf->work.notify_one();
+	return 1;
+}
+
+// the read-ahead bytes of this pk3 entry, if there are any
+static qboolean FS_PrefetchTake( const pack_t *pak, int pos, long len, byte *buf ) {
+	if ( !fs_pf || !pak ) {
+		return qfalse;
+	}
+	std::unique_lock<std::mutex> lock( fs_pf->mutex );
+	auto it = fs_pf->entries.find( FS_PrefetchKey( pak->pakFilename, (unsigned long)(unsigned int)pos ) );
+	if ( it == fs_pf->entries.end() ) {
+		return qfalse;
+	}
+	fsPrefetch_t *e = it->second;
+	while ( e->state == PF_READING ) {
+		fs_pf->done.wait( lock );
+	}
+	qboolean ok = qfalse;
+	if ( e->state == PF_QUEUED ) {
+		FS_PrefetchUnqueue( e );
+	} else if ( e->state == PF_READY ) {
+		if ( e->len == (unsigned long)len ) {
+			memcpy( buf, e->data, len );
+			ok = qtrue;
+		}
+		fs_pf->ahead -= e->len;
+		free( e->data );
+		fs_pf->work.notify_one();
+	}
+	fs_pf->entries.erase( it );
+	delete e;
+	return ok;
+}
+
+// drop whatever was not taken, and close the thread's pk3 handles
+void FS_PrefetchClear( void ) {
+	if ( !fs_pf ) {
+		return;
+	}
+	std::unique_lock<std::mutex> lock( fs_pf->mutex );
+	for ( int i = 0; i < 2; i++ ) {
+		for ( fsPrefetch_t *e : fs_pf->queue[i] ) {
+			fs_pf->entries.erase( e->key );
+			delete e;
+		}
+		fs_pf->queue[i].clear();
+	}
+	for ( ;; ) {
+		bool reading = false;
+		for ( auto &it : fs_pf->entries ) {
+			reading = reading || it.second->state == PF_READING;
+		}
+		if ( !reading ) {
+			break;
+		}
+		fs_pf->done.wait( lock );
+	}
+	for ( auto &it : fs_pf->entries ) {
+		if ( it.second->state == PF_READY ) {
+			free( it.second->data );
+		}
+		delete it.second;
+	}
+	fs_pf->entries.clear();
+	fs_pf->ahead = 0;
+	for ( int i = 0; i < FS_PF_FILES; i++ ) {
+		if ( fs_pf->files[i] ) {
+			fclose( fs_pf->files[i] );
+			fs_pf->files[i] = NULL;
+		}
+		fs_pf->fileNames[i].clear();
+	}
+}
+
+static void FS_PrefetchShutdown( void ) {
+	if ( !fs_pf ) {
+		return;
+	}
+	FS_PrefetchClear();
+	if ( fs_pf->running ) {
+		{
+			std::lock_guard<std::mutex> lock( fs_pf->mutex );
+			fs_pf->quit = true;
+		}
+		fs_pf->work.notify_all();
+		fs_pf->thread.join();
+		fs_pf->running = false;
+	}
+}
+#endif
+
 long FS_ReadFile( const char *qpath, void **buffer ) {
 	fileHandle_t	h;
 	byte*			buf;
@@ -2235,6 +2693,9 @@ long FS_ReadFile( const char *qpath, void **buffer ) {
 
 //	Z_Label(buf, qpath);
 
+#ifndef DEDICATED
+	if ( !fsh[h].zipFile || !FS_PrefetchTake( fsh[h].zipPak, fsh[h].zipFilePos, len, buf ) )
+#endif
 	FS_Read (buf, len, h);
 
 	// guarantee that it will have a trailing 0 for string operations
@@ -2301,6 +2762,163 @@ ZIP FILE LOADING
 */
 
 /*
+minizip reads a zip's file table one byte at a time, with a seek before every entry. while a pk3
+is being loaded its reads are served from one window over the file, so the table costs a few
+large reads; afterwards the same stream is plain stdio.
+*/
+#define FS_ZIP_WINDOW	(256 * 1024)
+
+typedef struct fsZipStream_s {
+	FILE		*f;
+	ZPOS64_T	pos;		// where minizip thinks the file is
+	ZPOS64_T	size;
+	qboolean	windowed;
+} fsZipStream_t;
+
+static byte				*fs_zipWindow;
+static ZPOS64_T			fs_zipWindowStart;
+static size_t			fs_zipWindowLen;
+static fsZipStream_t	*fs_zipWindowOwner;		// whose bytes the window holds
+static fsZipStream_t	*fs_zipLoading;			// the stream of the pk3 being loaded
+static qboolean			fs_zipLoadActive;
+
+static voidpf ZCALLBACK FS_ZipOpen( voidpf opaque, const void *filename, int mode ) {
+	if ( ( mode & ZLIB_FILEFUNC_MODE_READWRITEFILTER ) != ZLIB_FILEFUNC_MODE_READ ) {
+		return NULL;
+	}
+	FILE *f = fopen64( (const char *)filename, "rb" );
+	if ( !f ) {
+		return NULL;
+	}
+	fsZipStream_t *z = (fsZipStream_t *)Z_Malloc( sizeof( *z ), TAG_FILESYS, qtrue );
+	z->f = f;
+	fseeko64( f, 0, SEEK_END );
+	z->size = (ZPOS64_T)ftello64( f );
+	fseeko64( f, 0, SEEK_SET );
+	if ( fs_zipLoadActive ) {
+		z->windowed = qtrue;
+		fs_zipLoading = z;
+	}
+	return z;
+}
+
+static uLong ZCALLBACK FS_ZipRead( voidpf opaque, voidpf stream, void *buf, uLong size ) {
+	fsZipStream_t *z = (fsZipStream_t *)stream;
+
+	if ( !z->windowed ) {
+		uLong got = (uLong)fread( buf, 1, (size_t)size, z->f );
+		z->pos += got;
+		return got;
+	}
+
+	uLong done = 0;
+	while ( done < size && z->pos < z->size ) {
+		if ( fs_zipWindowOwner != z || z->pos < fs_zipWindowStart || z->pos >= fs_zipWindowStart + fs_zipWindowLen ) {
+			// the first read of a zip is at its end (the table's locator), so that window is the file's tail,
+			// which for most pk3s also holds the whole table; every other window starts where the read does
+			ZPOS64_T start = z->pos;
+			if ( fs_zipWindowOwner != z ) {
+				start = z->size > FS_ZIP_WINDOW ? z->size - FS_ZIP_WINDOW : 0;
+				if ( start > z->pos ) {
+					start = z->pos;
+				}
+			}
+			if ( !fs_zipWindow ) {
+				fs_zipWindow = (byte *)malloc( FS_ZIP_WINDOW );	// kept for the life of the process
+				if ( !fs_zipWindow ) {
+					Com_Error( ERR_FATAL, "FS_ZipRead: out of memory" );
+				}
+			}
+			fseeko64( z->f, start, SEEK_SET );
+			fs_zipWindowLen = fread( fs_zipWindow, 1, FS_ZIP_WINDOW, z->f );
+			fs_zipWindowStart = start;
+			fs_zipWindowOwner = z;
+			if ( z->pos >= fs_zipWindowStart + fs_zipWindowLen ) {
+				break;	// read error or a file shorter than it claimed
+			}
+		}
+		size_t avail = (size_t)( fs_zipWindowStart + fs_zipWindowLen - z->pos );
+		size_t n = size - done < avail ? (size_t)( size - done ) : avail;
+		memcpy( (byte *)buf + done, fs_zipWindow + ( z->pos - fs_zipWindowStart ), n );
+		done += (uLong)n;
+		z->pos += n;
+	}
+	return done;
+}
+
+static uLong ZCALLBACK FS_ZipWrite( voidpf opaque, voidpf stream, const void *buf, uLong size ) {
+	return 0;
+}
+
+static ZPOS64_T ZCALLBACK FS_ZipTell( voidpf opaque, voidpf stream ) {
+	return ( (fsZipStream_t *)stream )->pos;
+}
+
+static long ZCALLBACK FS_ZipSeek( voidpf opaque, voidpf stream, ZPOS64_T offset, int origin ) {
+	fsZipStream_t *z = (fsZipStream_t *)stream;
+	ZPOS64_T pos;
+
+	switch ( origin ) {
+	case ZLIB_FILEFUNC_SEEK_CUR: pos = z->pos + offset; break;
+	case ZLIB_FILEFUNC_SEEK_END: pos = z->size + offset; break;
+	case ZLIB_FILEFUNC_SEEK_SET: pos = offset; break;
+	default: return -1;
+	}
+	if ( !z->windowed && fseeko64( z->f, pos, SEEK_SET ) != 0 ) {
+		return -1;
+	}
+	z->pos = pos;
+	return 0;
+}
+
+static int ZCALLBACK FS_ZipClose( voidpf opaque, voidpf stream ) {
+	fsZipStream_t *z = (fsZipStream_t *)stream;
+	int ret = fclose( z->f );
+
+	if ( fs_zipWindowOwner == z ) {
+		fs_zipWindowOwner = NULL;
+	}
+	if ( fs_zipLoading == z ) {
+		fs_zipLoading = NULL;
+	}
+	Z_Free( z );
+	return ret;
+}
+
+static int ZCALLBACK FS_ZipError( voidpf opaque, voidpf stream ) {
+	return ferror( ( (fsZipStream_t *)stream )->f );
+}
+
+static unzFile FS_ZipOpenForLoad( const char *zipfile ) {
+	zlib_filefunc64_def ff;
+
+	ff.zopen64_file = FS_ZipOpen;
+	ff.zread_file = FS_ZipRead;
+	ff.zwrite_file = FS_ZipWrite;
+	ff.ztell64_file = FS_ZipTell;
+	ff.zseek64_file = FS_ZipSeek;
+	ff.zclose_file = FS_ZipClose;
+	ff.zerror_file = FS_ZipError;
+	ff.opaque = NULL;
+	fs_zipLoadActive = qtrue;
+	unzFile uf = unzOpen2_64( zipfile, &ff );
+	fs_zipLoadActive = qfalse;
+	return uf;
+}
+
+// the table has been read: from here on the stream reads straight from the file
+static void FS_ZipEndLoad( void ) {
+	if ( fs_zipLoading ) {
+		fs_zipLoading->windowed = qfalse;
+		fseeko64( fs_zipLoading->f, fs_zipLoading->pos, SEEK_SET );
+		if ( fs_zipWindowOwner == fs_zipLoading ) {
+			fs_zipWindowOwner = NULL;
+		}
+		fs_zipLoading = NULL;
+	}
+}
+
+/*
 =================
 FS_LoadZipFile
 
@@ -2326,11 +2944,13 @@ static pack_t *FS_LoadZipFile( const char *zipfile, const char *basename )
 
 	fs_numHeaderLongs = 0;
 
-	uf = unzOpen(zipfile);
+	uf = FS_ZipOpenForLoad(zipfile);
 	err = unzGetGlobalInfo (uf,&gi);
 
-	if (err != UNZ_OK)
+	if (err != UNZ_OK) {
+		FS_ZipEndLoad();
 		return NULL;
+	}
 
 	len = 0;
 	unzGoToFirstFile(uf);
@@ -2403,7 +3023,9 @@ static pack_t *FS_LoadZipFile( const char *zipfile, const char *basename )
 	pack->checksum = LittleLong( pack->checksum );
 	pack->pure_checksum = LittleLong( pack->pure_checksum );
 
-	Z_Free(fs_headerLongs);
+	pack->headerLongs = fs_headerLongs;
+	pack->numHeaderLongs = fs_numHeaderLongs;
+	FS_ZipEndLoad();
 
 	FS_TagPBRAssets( pack, buildBuffer, pack->numfiles );
 
@@ -2423,6 +3045,10 @@ void FS_FreePak(pack_t *thepak)
 {
 	unzClose(thepak->handle);
 	Z_Free(thepak->buildBuffer);
+	Z_Free(thepak->headerLongs);
+	if ( thepak->sortedFiles ) {
+		Z_Free(thepak->sortedFiles);
+	}
 	Z_Free(thepak);
 }
 
@@ -2511,6 +3137,74 @@ static int FS_AddFileToList( char *name, char *list[MAX_FOUND_FILES], int nfiles
 }
 
 /*
+a listing by path only wants the names that start with that path. those are one run of the pak's
+name-sorted index; they are handed back in pak order, so the listing comes out as a full walk's would.
+*/
+static const fileInPack_t *fs_sortBuffer;
+
+static int FS_SortedFilesCompare( const void *a, const void *b ) {
+	return strcmp( fs_sortBuffer[*(const int *)a].name, fs_sortBuffer[*(const int *)b].name );
+}
+
+static int FS_IntCompare( const void *a, const void *b ) {
+	return *(const int *)a - *(const int *)b;
+}
+
+// returns how many, with the indices in *out (valid until the next call); -1 = walk the whole pak
+static int FS_PakFilesWithPrefix( pack_t *pak, const char *path, int pathLength, const int **out ) {
+	static int	*found;
+	static int	foundSize;
+	char		prefix[MAX_ZPATH];
+
+	if ( pathLength <= 0 || pathLength >= (int)sizeof( prefix ) || pak->numfiles < 16 ) {
+		return -1;
+	}
+	if ( !pak->sortedFiles ) {
+		pak->sortedFiles = (int *)Z_Malloc( pak->numfiles * sizeof( int ), TAG_FILESYS, qfalse );
+		for ( int i = 0; i < pak->numfiles; i++ ) {
+			pak->sortedFiles[i] = i;
+		}
+		fs_sortBuffer = pak->buildBuffer;
+		qsort( pak->sortedFiles, pak->numfiles, sizeof( int ), FS_SortedFilesCompare );
+	}
+
+	// names are stored lowercase, and the walk compares them to the path without regard to case
+	for ( int i = 0; i < pathLength; i++ ) {
+		prefix[i] = ( path[i] >= 'A' && path[i] <= 'Z' ) ? path[i] + ( 'a' - 'A' ) : path[i];
+	}
+	prefix[pathLength] = 0;
+
+	int lo = 0, hi = pak->numfiles;
+	while ( lo < hi ) {
+		int mid = ( lo + hi ) / 2;
+		if ( strncmp( pak->buildBuffer[pak->sortedFiles[mid]].name, prefix, pathLength ) < 0 ) {
+			lo = mid + 1;
+		} else {
+			hi = mid;
+		}
+	}
+	int count = 0;
+	while ( lo + count < pak->numfiles && !strncmp( pak->buildBuffer[pak->sortedFiles[lo + count]].name, prefix, pathLength ) ) {
+		count++;
+	}
+	if ( count > foundSize ) {
+		free( found );
+		foundSize = count + 1024;
+		found = (int *)malloc( foundSize * sizeof( int ) );
+		if ( !found ) {
+			foundSize = 0;
+			Com_Error( ERR_FATAL, "FS_ListFilteredFiles: out of memory" );
+		}
+	}
+	if ( count ) {
+		memcpy( found, pak->sortedFiles + lo, count * sizeof( int ) );
+		qsort( found, count, sizeof( int ), FS_IntCompare );
+	}
+	*out = found;
+	return count;
+}
+
+/*
 ===============
 FS_ListFilteredFiles
 
@@ -2567,9 +3261,14 @@ char **FS_ListFilteredFiles( const char *path, const char *extension, char *filt
 			// look through all the pak file elements
 			pak = search->pack;
 			buildBuffer = pak->buildBuffer;
-			for (i = 0; i < pak->numfiles; i++) {
+			const int *candidates = NULL;
+			int numCandidates = filter ? -1 : FS_PakFilesWithPrefix( pak, path, pathLength, &candidates );
+			int total = numCandidates >= 0 ? numCandidates : pak->numfiles;
+			for (int n = 0; n < total; n++) {
 				char	*name;
 				int		zpathLen, depth;
+
+				i = numCandidates >= 0 ? candidates[n] : n;
 
 				// check for directory match
 				name = buildBuffer[i].name;
@@ -3225,6 +3924,7 @@ then loads the zip headers
 */
 #define	MAX_PAKFILES	1024
 static void FS_AddGameDirectory( const char *path, const char *dir ) {
+	fs_searchIdentityValid = qfalse;
 	searchpath_t	*sp;
 	int				i;
 	searchpath_t	*search;
@@ -3476,6 +4176,10 @@ void FS_Shutdown( qboolean closemfp ) {
 	searchpath_t	*p, *next;
 	int	i;
 
+#ifndef DEDICATED
+	FS_PrefetchShutdown();
+#endif
+
 #if defined(_WIN32)
 	// Delete temporary files
 	fs_temporaryFileWriteIdx = 0;
@@ -3487,9 +4191,14 @@ void FS_Shutdown( qboolean closemfp ) {
 			{
 				DWORD error = GetLastError();
 				Com_DPrintf("FS_Shutdown: failed to delete '%s'. "
-							"Win32 error code: 0x08x",
+							"Win32 error code: 0x%08x\n",
 							fs_temporaryFileNames[i],
 							error);
+				if ( error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND )
+				{
+					// still loaded: keep the name so a later pass deletes it
+					continue;
+				}
 			}
 
 			fs_temporaryFileNames[i][0] = '\0';
@@ -3518,6 +4227,7 @@ void FS_Shutdown( qboolean closemfp ) {
 
 	// any FS_ calls will now be an error until reinitialized
 	fs_searchpaths = NULL;
+	fs_searchIdentityValid = qfalse;
 
 	Cmd_RemoveCommand( "path" );
 	Cmd_RemoveCommand( "dir" );
@@ -3589,8 +4299,119 @@ NOTE TTimo: the reordering that happens here is not reflected in the cvars (\cva
   this can lead to misleading situations, see https://zerowing.idsoftware.com/bugzilla/show_bug.cgi?id=540
 ================
 */
+static unsigned int fs_pakFilesSignature;
+
+// files opened from a folder instead of a pk3 so far
+int FS_LooseReadCount( void ) {
+	return fs_looseReadCount;
+}
+
+// the pk3 files of every search directory: names, sizes and times
+static unsigned int FS_PakFilesSignature( void ) {
+	unsigned int sig = 0;
+
+	for ( searchpath_t *sp = fs_searchpaths; sp; sp = sp->next ) {
+		if ( !sp->dir ) {
+			continue;
+		}
+		int n = 0;
+		char **files = Sys_ListFiles( sp->dir->fullpath, ".pk3", NULL, &n, qfalse );
+		const unsigned int dirSum = (unsigned int)Com_BlockChecksum( sp->dir->fullpath, (int)strlen( sp->dir->fullpath ) );
+		for ( int i = 0; i < n; i++ ) {
+			char ospath[MAX_OSPATH * 2];
+			struct stat st;
+			Com_sprintf( ospath, sizeof( ospath ), "%s%c%s", sp->dir->fullpath, PATH_SEP, files[i] );
+			unsigned int h = (unsigned int)Com_BlockChecksum( files[i], (int)strlen( files[i] ) ) ^ dirSum;
+			if ( stat( ospath, &st ) == 0 ) {
+				h ^= (unsigned int)st.st_size * 2654435761u;
+				h += (unsigned int)st.st_mtime * 40503u;
+			}
+			sig += h * 0x9E3779B1u + 1;
+		}
+		Sys_FreeFileList( files );
+	}
+	return sig;
+}
+
+// changes whenever a file name could resolve to a different pk3
+int FS_SearchIdentity( void ) {
+	if ( fs_searchIdentityValid ) {
+		return fs_searchIdentity;
+	}
+
+	unsigned int h = (unsigned int)fs_numServerPaks * 31u + 7u;
+
+	for ( int i = 0; i < fs_numServerPaks; i++ ) {
+		h = h * 33u ^ (unsigned int)fs_serverPaks[i];
+	}
+	for ( searchpath_t *sp = fs_searchpaths; sp; sp = sp->next ) {
+		if ( sp->pack ) {
+			h = h * 33u ^ (unsigned int)sp->pack->checksum;
+			h = h * 33u ^ (unsigned int)Com_BlockChecksum( sp->pack->pakFilename, (int)strlen( sp->pack->pakFilename ) );
+		} else if ( sp->dir ) {
+			h = h * 33u ^ (unsigned int)Com_BlockChecksum( sp->dir->fullpath, (int)strlen( sp->dir->fullpath ) );
+		}
+	}
+	h = h * 33u ^ fs_pakFilesSignature;
+	fs_searchIdentity = (int)h;
+	fs_searchIdentityValid = qtrue;
+	return fs_searchIdentity;
+}
+
+static int FS_SearchOrderCompare( const void *a, const void *b ) {
+	return ( *(searchpath_t * const *)a )->order - ( *(searchpath_t * const *)b )->order;
+}
+
+static void FS_ReorderPurePaks();
+
+/*
+a new checksum feed with the game folder and every pk3 on disk unchanged: the same state a restart
+would build, without reading the pk3s again
+*/
+static qboolean FS_ApplyChecksumFeed( int checksumFeed ) {
+	if ( !fs_searchpaths || FS_PakFilesSignature() != fs_pakFilesSignature ) {
+		return qfalse;
+	}
+	for ( int i = 0; i < MAX_FILE_HANDLES; i++ ) {
+		if ( fsh[i].fileSize ) {
+			FS_FCloseFile( i );
+		}
+	}
+
+	fs_checksumFeed = checksumFeed;
+	FS_ClearPakReferences( 0 );
+
+	int count = 0;
+	for ( searchpath_t *sp = fs_searchpaths; sp; sp = sp->next ) {
+		count++;
+		if ( sp->pack ) {
+			pack_t *pack = sp->pack;
+			pack->headerLongs[0] = LittleLong( fs_checksumFeed );
+			pack->pure_checksum = LittleLong( Com_BlockChecksum( pack->headerLongs, sizeof( *pack->headerLongs ) * pack->numHeaderLongs ) );
+		}
+	}
+
+	// back to the order a restart starts from, then the pure order
+	searchpath_t **list = (searchpath_t **)Z_Malloc( count * sizeof( *list ), TAG_FILESYS, qfalse );
+	count = 0;
+	for ( searchpath_t *sp = fs_searchpaths; sp; sp = sp->next ) {
+		list[count++] = sp;
+	}
+	qsort( list, count, sizeof( *list ), FS_SearchOrderCompare );
+	for ( int i = 0; i < count; i++ ) {
+		list[i]->next = i + 1 < count ? list[i + 1] : NULL;
+	}
+	fs_searchpaths = list[0];
+	fs_searchIdentityValid = qfalse;
+	Z_Free( list );
+
+	FS_ReorderPurePaks();
+	return qtrue;
+}
+
 static void FS_ReorderPurePaks()
 {
+	fs_searchIdentityValid = qfalse;
 	if (fs_pureBypass->integer == 1)
 		return; // mad?
 	searchpath_t *s;
@@ -3743,6 +4564,13 @@ void FS_Startup( const char *gameName ) {
 
 	// https://zerowing.idsoftware.com/bugzilla/show_bug.cgi?id=506
 	// reorder the pure pk3 files according to server order
+	int order = 0;
+	for ( searchpath_t *sp = fs_searchpaths; sp; sp = sp->next ) {
+		sp->order = order++;
+	}
+	fs_pakFilesSignature = FS_PakFilesSignature();
+	fs_searchIdentityValid = qfalse;
+
 	FS_ReorderPurePaks();
 
 	// print the current search paths
@@ -4066,6 +4894,7 @@ void FS_PureServerSetLoadedPaks( const char *pakSums, const char *pakNames ) {
 	}
 
 	fs_numServerPaks = c;
+	fs_searchIdentityValid = qfalse;
 
 	for ( i = 0 ; i < c ; i++ ) {
 		fs_serverPaks[i] = atoi( Cmd_Argv( i ) );
@@ -4203,6 +5032,7 @@ void FS_InitFilesystem( void ) {
 
 #if defined(_WIN32)
 	Com_Memset(fs_temporaryFileNames, 0, sizeof(fs_temporaryFileNames));
+	FS_SweepTemporaryFiles();
 #endif
 
   // bk001208 - SafeMode see below, FIXME?
@@ -4249,7 +5079,7 @@ void FS_Restart( int checksumFeed ) {
 	if ( Q_stricmp(fs_gamedirvar->string, lastValidGame) ) {
 		// skip the jampconfig.cfg if "safe" is on the command line
 		if ( !Com_SafeMode() ) {
-			Cbuf_AddText ("exec " Q3CONFIG_CFG "\n");
+			Cbuf_AddText ("set com_cfgVersion 0\nexec " Q3CONFIG_CFG "\n");
 		}
 	}
 
@@ -4265,6 +5095,9 @@ restart if necessary
 =================
 */
 qboolean FS_ConditionalRestart( int checksumFeed ) {
+	if ( !fs_gamedirvar->modified && checksumFeed != fs_checksumFeed && FS_ApplyChecksumFeed( checksumFeed ) ) {
+		return qtrue;
+	}
 	if( fs_gamedirvar->modified || checksumFeed != fs_checksumFeed ) {
 		FS_Restart( checksumFeed );
 		return qtrue;
@@ -4498,6 +5331,42 @@ bool FS_LoadMachOBundle( const char *name )
 	remove( fn );
 
 	return true;
+}
+#endif
+
+#if defined(_WIN32)
+// deletes module temp files left by earlier runs; one that is still loaded somewhere cannot be deleted
+static void FS_SweepTemporaryFiles( void )
+{
+	char dir[MAX_PATH], path[MAX_PATH * 2];
+	const DWORD n = GetTempPathA( sizeof( dir ), dir );
+	if ( !n || n >= sizeof( dir ) )
+		return;
+
+	FILETIME ft;
+	GetSystemTimeAsFileTime( &ft );
+	ULARGE_INTEGER now;
+	now.LowPart = ft.dwLowDateTime;
+	now.HighPart = ft.dwHighDateTime;
+
+	Com_sprintf( path, sizeof( path ), "%sOJK*.tmp", dir );
+	WIN32_FIND_DATAA fd;
+	HANDLE h = FindFirstFileA( path, &fd );
+	if ( h == INVALID_HANDLE_VALUE )
+		return;
+	do
+	{
+		// "OJK-" files are the reused copies; a young file may be one another instance is about to load
+		ULARGE_INTEGER t;
+		t.LowPart = fd.ftLastWriteTime.dwLowDateTime;
+		t.HighPart = fd.ftLastWriteTime.dwHighDateTime;
+		if ( ( fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ) || fd.cFileName[3] == '-' ||
+			t.QuadPart > now.QuadPart || now.QuadPart - t.QuadPart < 10 * 60 * 10000000ULL )
+			continue;
+		Com_sprintf( path, sizeof( path ), "%s%s", dir, fd.cFileName );
+		DeleteFileA( path );
+	} while ( FindNextFileA( h, &fd ) );
+	FindClose( h );
 }
 #endif
 

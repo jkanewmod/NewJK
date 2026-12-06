@@ -34,13 +34,14 @@ portable C
 
 ******************************************************************/
 
+#include "mp3tls.h"
 #include "config.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <float.h>
 #include <math.h>
 
-float coef32[31];	/* 32 pt dct coefs */		// !!!!!!!!!!!!!!!!!! (only generated once (always to same value)
+MP3_TLS float coef32[31];	/* 32 pt dct coefs */		// !!!!!!!!!!!!!!!!!! (only generated once (always to same value)
 
 /*------------------------------------------------------------*/
 float *dct_coef_addr()

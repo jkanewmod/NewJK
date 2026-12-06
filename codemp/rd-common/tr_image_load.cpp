@@ -105,6 +105,7 @@ void R_LoadImage( const char *shortname, byte **pic, int *width, int *height ) {
 	*pic = NULL;
 	*width = 0;
 	*height = 0;
+	R_PredecodeForgetPrepared();
 
 	// Try loading the image with the original extension (if possible).
 	const char *extension = COM_GetExtension (shortname);
@@ -114,6 +115,7 @@ void R_LoadImage( const char *shortname, byte **pic, int *width, int *height ) {
 		imageLoader->loader (shortname, pic, width, height);
 		if ( *pic )
 		{
+			if ( Q_stricmp( extension, "tga" ) ) R_PredecodeNoteLoaded( shortname );
 			return;
 		}
 	}
@@ -134,6 +136,7 @@ void R_LoadImage( const char *shortname, byte **pic, int *width, int *height ) {
 		tryLoader->loader (name, pic, width, height);
 		if ( *pic )
 		{
+			if ( Q_stricmp( tryLoader->extension, "tga" ) ) R_PredecodeNoteLoaded( shortname );
 			return;
 		}
 	}

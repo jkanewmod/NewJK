@@ -23,6 +23,8 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 
 #include "tr_local.h"
 
+#include <vector>
+
 #define STB_DXT_IMPLEMENTATION
 #include "utils/stb_dxt.h"
 
@@ -60,6 +62,7 @@ Pool and scratch
 typedef struct {
 	byte	*buffer;
 	size_t	size;
+	qboolean worker;	// a predecode thread's own: plain malloc, grown quietly
 } imageScratchBuffer_t;
 
 typedef struct imageScratch_s {
@@ -74,7 +77,12 @@ static imageScratch_t s_imageScratch;
 
 static byte* R_ImageScratchAlloc( imageScratchBuffer_t *scratch, size_t size )
 {
-	if ( scratch->size < size ) 
+	if ( scratch->size < size && scratch->worker ) {
+		free( scratch->buffer );
+		scratch->buffer = (byte *)malloc( size );
+		scratch->size = size;
+	}
+	else if ( scratch->size < size ) 
 	{
 		ri.Printf(
 			PRINT_ALL,
@@ -118,10 +126,40 @@ void R_DestroyImageScratch( void )
 	Com_Memset( &s_imageScratch, 0, sizeof(s_imageScratch) );
 }
 
+/*
+images are kept on the GPU across map loads (the device and the library stay; a vid_restart drops all).
+tr.images holds the images used by this load, in the order a load without kept images creates them;
+kept ones not used yet follow at [tr.images.count, s_imagesTotal). A kept image is used again as it is
+only when a new load would build the same thing: same name, same asked flags, read from a pk3, with the
+texture settings and the file lookup unchanged. Anything else is loaded again or drops everything.
+*/
+static uint32_t		s_imagesTotal;
+static int			s_imageLoadGen;
+static unsigned int	s_keptKey;
+static int			s_keptSearchIdentity;
+
+static struct {
+	image_t		**items;
+	uint32_t	total;
+	uint32_t	capacity;
+} s_kept;
+
 void R_InitImagesPool( void )
 {
+	s_imageLoadGen++;
+
+	if ( s_kept.items ) {
+		tr.images.items = s_kept.items;
+		tr.images.capacity = s_kept.capacity;
+		tr.images.count = 0;
+		s_imagesTotal = s_kept.total;
+		s_kept.items = NULL;
+		return;
+	}
+
     tr.images.capacity = IMAGE_POOL_INITIAL_CAPACITY;
     tr.images.count = 0;
+	s_imagesTotal = 0;
 
     tr.images.items = (image_t**)Z_Malloc( sizeof(image_t*) * tr.images.capacity, TAG_IMAGE_T);
 }
@@ -130,7 +168,7 @@ static void R_DestroyImagesPool( void )
 {
 	uint32_t i;
 
-	for ( i = 0; i < tr.images.count; i++ ) {
+	for ( i = 0; i < s_imagesTotal; i++ ) {
 		ri.Z_Free( tr.images.items[i] );
 	}
 
@@ -139,11 +177,12 @@ static void R_DestroyImagesPool( void )
 	tr.images.items = NULL;
 	tr.images.count = 0;
 	tr.images.capacity = 0;
+	s_imagesTotal = 0;
 }
 
 static void R_AddImageToPool(image_t *image)
 {
-    if (tr.images.count >= tr.images.capacity)
+    if (s_imagesTotal >= tr.images.capacity)
     {
         uint32_t new_capacity = tr.images.capacity * 2;
 
@@ -152,7 +191,7 @@ static void R_AddImageToPool(image_t *image)
         image_t **new_items = (image_t**)Z_Malloc(sizeof(image_t*) * new_capacity, TAG_IMAGE_T);
 		Com_Memset(new_items, 0, sizeof(*new_items) * new_capacity);
 
-        Com_Memcpy( new_items, tr.images.items, sizeof(image_t*) * tr.images.count );
+        Com_Memcpy( new_items, tr.images.items, sizeof(image_t*) * s_imagesTotal );
 
         ri.Z_Free(tr.images.items);
 
@@ -160,9 +199,54 @@ static void R_AddImageToPool(image_t *image)
         tr.images.capacity = new_capacity;
     }
 
+	if ( tr.images.count < s_imagesTotal ) {
+		image_t *kept = tr.images.items[tr.images.count];
+		kept->index = s_imagesTotal;
+		tr.images.items[s_imagesTotal] = kept;
+	}
+
     image->index = tr.images.count;
     tr.images.items[tr.images.count++] = image;
+	s_imagesTotal++;
 }
+
+static void vk_alloc_image_descriptor( image_t *image )
+{
+	VkDescriptorSetAllocateInfo desc;
+
+	desc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+	desc.pNext = NULL;
+	desc.descriptorPool = vk.descriptor_pool;
+	desc.descriptorSetCount = 1;
+	desc.pSetLayouts = &vk.set_layout_sampler;
+	VK_CHECK( qvkAllocateDescriptorSets( vk.device, &desc, &image->descriptor_set ) );
+}
+
+// a kept image joins this load's images
+static void R_UseKeptImage( image_t *image )
+{
+	image_t *other;
+
+	if ( image->index < tr.images.count ) {
+		image->loadGen = s_imageLoadGen;
+		return;
+	}
+
+	other = tr.images.items[tr.images.count];
+	tr.images.items[image->index] = other;
+	other->index = image->index;
+	tr.images.items[tr.images.count] = image;
+	image->index = tr.images.count++;
+
+	image->loadGen = s_imageLoadGen;
+
+	if ( image->descriptor_set == VK_NULL_HANDLE && image->view != VK_NULL_HANDLE && vk.active ) {
+		vk_alloc_image_descriptor( image );
+		vk_update_descriptor_set( image, image->uploadMips > 1 ? qtrue : qfalse );
+	}
+}
+
+static image_t *R_FindKeptImage( const char *name );
 
 /*
 =================
@@ -532,21 +616,55 @@ void vk_record_image_layout_transition( VkCommandBuffer cmdBuf, VkImage image,
 	qvkCmdPipelineBarrier(cmdBuf, src_stage, dst_stage, 0, 0, NULL, 0, NULL, 1, &barrier);
 }
 
+// upload data a predecode thread built from a decoded file
+typedef struct {
+	int		flags, width, height;
+	unsigned key;
+	int		format, baseWidth, baseHeight, mips, size;
+} imagePrepared_t;
+
+static const byte *s_preparedPic;	// the pic R_FindImageFile is creating from, as its loader returned it
+static imagePrepared_t *R_TakePreparedUpload( image_t *image, byte *pic );
+
 void vk_upload_image( image_t *image, byte *pic ) {
 
 	Image_Upload_Data upload_data;
 	int w, h;
 
-	vk_generate_image_upload_data( image, pic, &upload_data );
+	const int oldFormat = image->internalFormat;
+	const qboolean hadStorage = (qboolean)( image->handle != VK_NULL_HANDLE && image->view != VK_NULL_HANDLE && image->descriptor_set != VK_NULL_HANDLE );
+
+	imagePrepared_t *prepared = R_TakePreparedUpload( image, pic );
+	if ( prepared ) {
+		image->internalFormat = prepared->format;
+		upload_data.base_level_width = prepared->baseWidth;
+		upload_data.base_level_height = prepared->baseHeight;
+		upload_data.mip_levels = prepared->mips;
+		upload_data.buffer_size = prepared->size;
+		upload_data.buffer = (byte *)( prepared + 1 );
+	} else {
+		vk_generate_image_upload_data( image, pic, &upload_data );
+	}
 
 	w = upload_data.base_level_width;
 	h = upload_data.base_level_height;
 
+	if ( hadStorage && oldFormat == image->internalFormat && image->uploadWidth == (uint32_t)w && image->uploadHeight == (uint32_t)h
+		&& image->uploadMips == upload_data.mip_levels ) {
+		// a kept image of the same shape: new pixels into the old storage
+		vk_update_descriptor_set( image, upload_data.mip_levels > 1 ? qtrue : qfalse );
+		vk_upload_image_data( image, 0, 0, w, h, upload_data.mip_levels, upload_data.buffer, upload_data.buffer_size, qtrue );
+		free( prepared );
+		return;
+	}
+
 	image->uploadWidth = w;
 	image->uploadHeight = h;
+	image->uploadMips = upload_data.mip_levels;
 
 	vk_create_image( image, w, h, upload_data.mip_levels );
 	vk_upload_image_data( image, 0, 0, w, h, upload_data.mip_levels, upload_data.buffer, upload_data.buffer_size, qfalse );
+	free( prepared );
 
 	//ri.Hunk_FreeTempMemory( upload_data.buffer );
 	//upload_data.buffer = NULL;
@@ -581,18 +699,20 @@ static int R_CalcUploadSize(
 	return total;
 }
 
-void vk_generate_image_upload_data(image_t* image, byte* data, Image_Upload_Data* upload_data)
+// image is only described, so a predecode thread can run this with a scratch of its own
+static void vk_generate_upload( imgFlags_t flags, int imageWidth, int imageHeight, int *internalFormat, qboolean mapLoading,
+	imageScratch_t *scratch, byte *data, Image_Upload_Data *upload_data )
 {
-	qboolean mipmap = (image->flags & IMGFLAG_MIPMAP) ? qtrue : qfalse;
-	qboolean picmip = (image->flags & IMGFLAG_PICMIP) ? qtrue : qfalse;
+	qboolean mipmap = (flags & IMGFLAG_MIPMAP) ? qtrue : qfalse;
+	qboolean picmip = (flags & IMGFLAG_PICMIP) ? qtrue : qfalse;
 
 	byte* resampled_buffer = NULL;
 	byte* compressed_buffer = NULL;
 	byte* mip_buffer = NULL;
 
 	int scaled_width, scaled_height;
-	int width = image->width;
-	int height = image->height;
+	int width = imageWidth;
+	int height = imageHeight;
 
 	int mip_level_size;
 	int miplevel;
@@ -601,7 +721,7 @@ void vk_generate_image_upload_data(image_t* image, byte* data, Image_Upload_Data
 	int bytesPerPixel = 4;
 	int write_offset = 0;
 
-	if (image->flags & IMGFLAG_NOSCALE) {
+	if (flags & IMGFLAG_NOSCALE) {
 		scaled_width = width;
 		scaled_height = height;
 	}
@@ -616,7 +736,7 @@ void vk_generate_image_upload_data(image_t* image, byte* data, Image_Upload_Data
 			scaled_height >>= 1;
 	}
 
-	if (picmip && (tr.mapLoading || r_nomip->integer == 0)) {
+	if (picmip && (mapLoading || r_nomip->integer == 0)) {
 		scaled_width >>= r_picmip->integer;
 		scaled_height >>= r_picmip->integer;
 	}
@@ -627,7 +747,7 @@ void vk_generate_image_upload_data(image_t* image, byte* data, Image_Upload_Data
 	if (scaled_height < 1)
 		scaled_height = 1;
 
-	if (!(image->flags & IMGFLAG_LIGHTMAP)) {
+	if (!(flags & IMGFLAG_LIGHTMAP)) {
 		while (scaled_width > glConfig.maxTextureSize || scaled_height > glConfig.maxTextureSize) {
 			scaled_width >>= 1;
 			scaled_height >>= 1;
@@ -637,19 +757,19 @@ void vk_generate_image_upload_data(image_t* image, byte* data, Image_Upload_Data
 	upload_data->base_level_width = scaled_width;
 	upload_data->base_level_height = scaled_height;
 
-	if (r_texturebits->integer > 16 || r_texturebits->integer == 0 || (image->flags & IMGFLAG_LIGHTMAP)) {
-		if (!vk.compressed_format || (image->flags & IMGFLAG_NO_COMPRESSION)) {
-			image->internalFormat = VK_FORMAT_R8G8B8A8_UNORM;
+	if (r_texturebits->integer > 16 || r_texturebits->integer == 0 || (flags & IMGFLAG_LIGHTMAP)) {
+		if (!vk.compressed_format || (flags & IMGFLAG_NO_COMPRESSION)) {
+			*internalFormat = VK_FORMAT_R8G8B8A8_UNORM;
 		}
 		else {
-			image->internalFormat = vk.compressed_format;
+			*internalFormat = vk.compressed_format;
 			compressed = qtrue;
 		}
 	}
 	else {
 		qboolean has_alpha = RawImage_HasAlpha(data, width * height);
 
-		image->internalFormat = has_alpha ?
+		*internalFormat = has_alpha ?
 			VK_FORMAT_B4G4R4A4_UNORM_PACK16 :
 			VK_FORMAT_A1R5G5B5_UNORM_PACK16;
 
@@ -664,8 +784,8 @@ void vk_generate_image_upload_data(image_t* image, byte* data, Image_Upload_Data
 		bytesPerPixel);
 
 	upload_data->buffer = R_ImageScratchAlloc(
-		&s_imageScratch.upload,
-		MAX(upload_data->buffer_size, IMAGE_UPLOAD_SCRATCH_MIN)
+		&scratch->upload,
+		scratch->upload.worker ? upload_data->buffer_size : MAX(upload_data->buffer_size, IMAGE_UPLOAD_SCRATCH_MIN)
 	);
 
 	if (data == NULL) {
@@ -676,8 +796,8 @@ void vk_generate_image_upload_data(image_t* image, byte* data, Image_Upload_Data
 
 	if ((scaled_width != width || scaled_height != height) && data) {
 		resampled_buffer = R_ImageScratchAlloc(
-			&s_imageScratch.resample,
-			MAX(scaled_width * scaled_height * 4, IMAGE_RESAMPLE_SCRATCH_MIN)
+			&scratch->resample,
+			scratch->resample.worker ? scaled_width * scaled_height * 4 : MAX(scaled_width * scaled_height * 4, IMAGE_RESAMPLE_SCRATCH_MIN)
 		);
 
 		ResampleTexture((unsigned*)data, width, height, (unsigned*)resampled_buffer, scaled_width, scaled_height);
@@ -686,7 +806,7 @@ void vk_generate_image_upload_data(image_t* image, byte* data, Image_Upload_Data
 	}
 	else {
 		mip_buffer = R_ImageScratchAlloc(
-			&s_imageScratch.mip,
+			&scratch->mip,
 			scaled_width * scaled_height * 4
 		);
 
@@ -696,7 +816,7 @@ void vk_generate_image_upload_data(image_t* image, byte* data, Image_Upload_Data
 	width = scaled_width;
 	height = scaled_height;
 
-	if (image->flags & IMGFLAG_COLORSHIFT) {
+	if (flags & IMGFLAG_COLORSHIFT) {
 		byte* p = mip_buffer;
 		int i, n = width * height;
 
@@ -716,7 +836,7 @@ void vk_generate_image_upload_data(image_t* image, byte* data, Image_Upload_Data
 			height = 1;
 	}
 
-	if (!(image->flags & IMGFLAG_NOLIGHTSCALE)) {
+	if (!(flags & IMGFLAG_NOLIGHTSCALE)) {
 		R_LightScaleTexture(mip_buffer, scaled_width, scaled_height, mipmap ? qfalse : qtrue);
 	}
 
@@ -724,7 +844,7 @@ void vk_generate_image_upload_data(image_t* image, byte* data, Image_Upload_Data
 		mip_level_size = rygCompressedSize(scaled_width, scaled_height);
 
 		compressed_buffer = R_ImageScratchAlloc(
-			&s_imageScratch.compress,
+			&scratch->compress,
 			mip_level_size
 		);
 
@@ -784,10 +904,112 @@ void vk_generate_image_upload_data(image_t* image, byte* data, Image_Upload_Data
 	upload_data->mip_levels = miplevel + 1;
 }
 
-static VkCommandBuffer staging_command_buffer = VK_NULL_HANDLE;
+void vk_generate_image_upload_data(image_t* image, byte* data, Image_Upload_Data* upload_data)
+{
+	vk_generate_upload( image->flags, image->width, image->height, &image->internalFormat, tr.mapLoading, &s_imageScratch, data, upload_data );
+}
+
+/*
+uploads made outside a frame are copied into the staging buffer back to back and sent in batches. There are two
+slots, each with half of the buffer: a full slot is submitted without waiting while the other one is filled, and a
+slot's fence is waited on only before it is reused. Everything is flushed and waited for when a frame begins, and
+before an image is destroyed or the buffer replaced
+*/
+typedef struct {
+	VkCommandBuffer	cmd;
+	VkFence			fence;
+	qboolean		pending;
+	VkDeviceSize	offset;
+} uploadSlot_t;
+static uploadSlot_t s_slot[2];
+static int s_cur;
+
+static void vk_wait_upload_slot( uploadSlot_t *u )
+{
+	VkResult res;
+
+	if ( !u->pending ) {
+		return;
+	}
+	res = qvkWaitForFences( vk.device, 1, &u->fence, VK_TRUE, 5 * 1000000000ULL );
+	if ( res == VK_ERROR_DEVICE_LOST ) {
+		vk_set_device_lost( __func__ );
+	} else if ( res != VK_SUCCESS ) {
+		ri.Error( ERR_FATAL, "Vulkan: texture upload failed with %s", vk_result_string( res ) );
+	}
+	qvkResetFences( vk.device, 1, &u->fence );
+	qvkFreeCommandBuffers( vk.device, vk.command_pool, 1, &u->cmd );
+	u->cmd = VK_NULL_HANDLE;
+	u->pending = qfalse;
+}
+
+static void vk_submit_upload_slot( uploadSlot_t *u )
+{
+	VkSubmitInfo submit_info;
+	VkResult res;
+
+	if ( u->cmd == VK_NULL_HANDLE || u->pending ) {
+		return;
+	}
+	VK_CHECK( qvkEndCommandBuffer( u->cmd ) );
+	if ( vk.deviceLost ) {
+		qvkFreeCommandBuffers( vk.device, vk.command_pool, 1, &u->cmd );
+		u->cmd = VK_NULL_HANDLE;
+		return;
+	}
+	Com_Memset( &submit_info, 0, sizeof( submit_info ) );
+	submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+	submit_info.commandBufferCount = 1;
+	submit_info.pCommandBuffers = &u->cmd;
+	res = qvkQueueSubmit( vk.queue, 1, &submit_info, u->fence );
+	if ( res == VK_ERROR_DEVICE_LOST ) {
+		vk_set_device_lost( __func__ );
+	} else if ( res != VK_SUCCESS ) {
+		ri.Error( ERR_FATAL, "Vulkan: texture upload failed with %s", vk_result_string( res ) );
+	}
+	u->pending = res == VK_SUCCESS ? qtrue : qfalse;
+	if ( !u->pending ) {
+		qvkFreeCommandBuffers( vk.device, vk.command_pool, 1, &u->cmd );
+		u->cmd = VK_NULL_HANDLE;
+	}
+}
+
+void vk_flush_upload_batch( void )
+{
+	vk_submit_upload_slot( &s_slot[s_cur] );
+	vk_wait_upload_slot( &s_slot[s_cur ^ 1] );
+	vk_wait_upload_slot( &s_slot[s_cur] );
+	s_slot[0].offset = s_slot[1].offset = 0;
+}
+
+static uploadSlot_t *vk_open_upload_slot( void )
+{
+	uploadSlot_t *u = &s_slot[s_cur];
+
+	if ( u->cmd == VK_NULL_HANDLE ) {
+		if ( u->fence == VK_NULL_HANDLE ) {
+			VkFenceCreateInfo fence_info;
+			Com_Memset( &fence_info, 0, sizeof( fence_info ) );
+			fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+			VK_CHECK( qvkCreateFence( vk.device, &fence_info, NULL, &u->fence ) );
+		}
+		u->cmd = vk_begin_command_buffer();
+		u->offset = 0;
+	}
+	return u;
+}
 
 void vk_clean_staging_buffer( void )
 {
+	vk_flush_upload_batch();
+	for ( int k = 0; k < 2; k++ ) {
+		if ( s_slot[k].fence != VK_NULL_HANDLE ) {
+			qvkDestroyFence( vk.device, s_slot[k].fence, NULL );
+			s_slot[k].fence = VK_NULL_HANDLE;
+		}
+	}
+	s_cur = 0;
+
 	if ( vk.staging_buffer.handle != VK_NULL_HANDLE ) {
 		VK_DESTROY_BUFFER( vk.device, vk.staging_buffer.handle );
 		vk.staging_buffer.handle = VK_NULL_HANDLE;
@@ -1115,6 +1337,46 @@ void vk_upload_image_data( image_t *image, int x, int y, int width,
 	// final transition after upload comleted
 	vk_record_image_layout_transition( command_buffer, image->handle, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, 0 );
 #else
+	// inside a frame the draws recorded so far may use this image, so it goes up at once
+	if ( !vk.frame_count ) {
+		uploadSlot_t *u;
+		VkDeviceSize half, offset;
+
+		if ( 2 * buffer_size > vk.staging_buffer.size ) {
+			vk_alloc_staging_buffer( 2 * buffer_size );
+		}
+		half = ( vk.staging_buffer.size / 2 ) & ~(VkDeviceSize)15;
+		u = &s_slot[s_cur];
+		offset = PAD( u->offset, 16 );
+		if ( u->cmd != VK_NULL_HANDLE && offset + buffer_size > half ) {
+			vk_submit_upload_slot( u );
+			s_cur ^= 1;
+			u = &s_slot[s_cur];
+			offset = 0;
+		}
+		vk_wait_upload_slot( u );	// its half of the staging buffer may still be read by the GPU
+		u = vk_open_upload_slot();
+		offset = PAD( u->offset, 16 );
+
+		Com_Memcpy( vk.staging_buffer.ptr + s_cur * half + offset, buf, buffer_size );
+		for ( n = 0; n < num_regions; n++ ) {
+			regions[n].bufferOffset += s_cur * half + offset;
+		}
+
+		command_buffer = u->cmd;
+		if ( update ) {
+			vk_record_image_layout_transition( command_buffer, image->handle, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, 0 );
+		} else {
+			vk_record_image_layout_transition( command_buffer, image->handle, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_HOST_BIT, 0 );
+		}
+		qvkCmdCopyBufferToImage( command_buffer, vk.staging_buffer.handle, image->handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, num_regions, regions );
+		vk_record_image_layout_transition( command_buffer, image->handle, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, 0 );
+		u->offset = offset + buffer_size;
+		return;
+	}
+
+	vk_flush_upload_batch();
+
 	if ( vk.staging_buffer.size < buffer_size ) {
 		vk_alloc_staging_buffer( buffer_size );
 	}
@@ -1139,13 +1401,246 @@ void vk_upload_image_data( image_t *image, int x, int y, int width,
 	}
 }
 
-static void allocate_and_bind_image_memory( VkImage image ) {
+/*
+image memory: images are placed in large chunks. Ranges of images freed at a level load end are reused first-fit
+before a chunk grows at its end; a chunk left empty is released. A range given up while frames may still read it
+(an image built again during play) waits in s_pendingFree until the device is idle.
+*/
+struct memRange_t {
+	int			chunk;
+	uint32_t	offset, size;
+};
+
+static std::vector<memRange_t> s_chunkFree[MAX_IMAGE_CHUNKS];	// per chunk, sorted, below chunk->used
+static std::vector<memRange_t> s_pendingFree;
+
+static void vk_destroy_image_resources( VkImage *image, VkImageView *imageView );
+
+void vk_reset_image_memory( void ) {
+	int i;
+
+	for ( i = 0; i < MAX_IMAGE_CHUNKS; i++ ) {
+		s_chunkFree[i].clear();
+	}
+	s_pendingFree.clear();
+}
+
+static void R_ChunkRangeFree( const memRange_t &r ) {
+	ImageChunk_t *chunk = &vk_world.image_chunks[r.chunk];
+	std::vector<memRange_t> &fl = s_chunkFree[r.chunk];
+	size_t i;
+
+	if ( --chunk->items == 0 ) {
+		fl.clear();
+		chunk->used = 0;
+		return;
+	}
+
+	for ( i = 0; i < fl.size() && fl[i].offset < r.offset; i++ )
+		;
+	fl.insert( fl.begin() + i, r );
+	if ( i + 1 < fl.size() && fl[i].offset + fl[i].size == fl[i + 1].offset ) {
+		fl[i].size += fl[i + 1].size;
+		fl.erase( fl.begin() + i + 1 );
+	}
+	if ( i > 0 && fl[i - 1].offset + fl[i - 1].size == fl[i].offset ) {
+		fl[i - 1].size += fl[i].size;
+		fl.erase( fl.begin() + i );
+	}
+	if ( !fl.empty() && fl.back().offset + fl.back().size == chunk->used ) {
+		chunk->used = fl.back().offset;
+		fl.pop_back();
+	}
+}
+
+// first fit in the freed ranges, then at the end of a chunk
+static qboolean R_ChunkRangeAlloc( VkDeviceSize size, VkDeviceSize alignment, memRange_t *out ) {
+	int c;
+	size_t i;
+
+	for ( c = 0; c < vk_world.num_image_chunks; c++ ) {
+		ImageChunk_t *chunk = &vk_world.image_chunks[c];
+		std::vector<memRange_t> &fl = s_chunkFree[c];
+
+		if ( chunk->memory == VK_NULL_HANDLE ) {
+			continue;
+		}
+		for ( i = 0; i < fl.size(); i++ ) {
+			const VkDeviceSize offset = PAD( (VkDeviceSize)fl[i].offset, alignment );
+			const VkDeviceSize end = (VkDeviceSize)fl[i].offset + fl[i].size;
+
+			if ( offset + size > end ) {
+				continue;
+			}
+			out->chunk = c;
+			out->offset = (uint32_t)offset;
+			out->size = (uint32_t)size;
+			if ( offset + size < end ) {
+				memRange_t rest = { c, (uint32_t)( offset + size ), (uint32_t)( end - offset - size ) };
+				fl.insert( fl.begin() + i + 1, rest );
+			}
+			if ( offset > fl[i].offset ) {
+				fl[i].size = (uint32_t)( offset - fl[i].offset );
+			} else {
+				fl.erase( fl.begin() + i );
+			}
+			chunk->items++;
+			return qtrue;
+		}
+		{
+			const VkDeviceSize offset = PAD( (VkDeviceSize)chunk->used, alignment );
+
+			if ( offset + size <= chunk->size ) {
+				if ( offset > chunk->used ) {
+					memRange_t pad = { c, chunk->used, (uint32_t)( offset - chunk->used ) };
+					fl.push_back( pad );
+				}
+				out->chunk = c;
+				out->offset = (uint32_t)offset;
+				out->size = (uint32_t)size;
+				chunk->used = (uint32_t)( offset + size );
+				chunk->items++;
+				return qtrue;
+			}
+		}
+	}
+	return qfalse;
+}
+
+static uint64_t R_ImageChunksTotal( void ) {
+	uint64_t total = 0;
+	int i;
+
+	for ( i = 0; i < vk_world.num_image_chunks; i++ ) {
+		total += vk_world.image_chunks[i].size;
+	}
+	return total;
+}
+
+// a new chunk of this size would go past what the driver says the game can use without spilling
+static qboolean R_ChunkOverBudget( VkDeviceSize size, uint32_t memoryType ) {
+	VkPhysicalDeviceMemoryProperties2 props2;
+	VkPhysicalDeviceMemoryBudgetPropertiesEXT budget;
+	uint32_t heap;
+
+	Com_Memset( &budget, 0, sizeof( budget ) );
+	budget.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
+	Com_Memset( &props2, 0, sizeof( props2 ) );
+	props2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
+	props2.pNext = vk.memoryBudget ? &budget : NULL;
+	if ( vk.memoryBudget ) {
+		qvkGetPhysicalDeviceMemoryProperties2KHR( vk.physical_device, &props2 );
+	} else {
+		qvkGetPhysicalDeviceMemoryProperties( vk.physical_device, &props2.memoryProperties );
+	}
+	heap = props2.memoryProperties.memoryTypes[memoryType].heapIndex;
+	if ( vk.memoryBudget && budget.heapBudget[heap] ) {
+		return (qboolean)( budget.heapUsage[heap] + size > budget.heapBudget[heap] );
+	}
+	// without the extension only the images are counted
+	return (qboolean)( R_ImageChunksTotal() + size > props2.memoryProperties.memoryHeaps[heap].size / 10 * 8 );
+}
+
+// kept images this load has not asked for: nothing has drawn with them since the last shutdown waited for the device
+static int R_FreeUnusedKeptImages( uint64_t *bytes ) {
+	int n = 0;
+	uint32_t i;
+
+	for ( i = tr.images.count; i < s_imagesTotal; i++ ) {
+		image_t *img = tr.images.items[i];
+		image_t **link;
+
+		for ( link = &hashTable[generateHashValue( img->imgName )]; *link; link = &( *link )->next ) {
+			if ( *link == img ) {
+				*link = img->next;
+				break;
+			}
+		}
+		vk_destroy_image_resources( &img->handle, &img->view );
+		if ( img->memSize ) {
+			const memRange_t r = { img->memChunk, img->memOffset, img->memSize };
+			R_ChunkRangeFree( r );
+			*bytes += img->memSize;
+		}
+		tr.images.items[i] = NULL;
+		ri.Z_Free( img );
+		n++;
+	}
+	s_imagesTotal = tr.images.count;
+	return n;
+}
+
+static void R_ReleaseEmptyChunks( void ) {
+	int i;
+
+	for ( i = 0; i < vk_world.num_image_chunks; i++ ) {
+		ImageChunk_t *chunk = &vk_world.image_chunks[i];
+
+		if ( chunk->memory != VK_NULL_HANDLE && chunk->items == 0 ) {
+			VK_FREE_MEMORY( vk.device, chunk->memory );
+			chunk->memory = VK_NULL_HANDLE;
+			chunk->size = chunk->used = 0;
+			s_chunkFree[i].clear();
+		}
+	}
+	while ( vk_world.num_image_chunks > 0 && vk_world.image_chunks[vk_world.num_image_chunks - 1].memory == VK_NULL_HANDLE ) {
+		vk_world.num_image_chunks--;
+	}
+}
+
+/*
+the map has loaded: what it did not use goes, the way the OpenGL renderer does it, but only once its first frames
+have run, since cgame asks for player models right after the load ends
+*/
+#define SWEEP_GRACE_MSEC	1500
+#define SWEEP_GRACE_FRAMES	10
+
+static int s_sweepDue;	// 0 = no sweep pending
+static int s_sweepFrames;
+
+static void R_SweepUnusedKept( void ) {
+	uint64_t bytes = 0;
+	size_t i, pending;
+
+	s_sweepDue = 0;
+	R_FreeUnusedKeptImages( &bytes );
+	pending = s_pendingFree.size();
+	if ( pending ) {
+		vk_wait_idle();
+		for ( i = 0; i < pending; i++ ) {
+			R_ChunkRangeFree( s_pendingFree[i] );
+		}
+		s_pendingFree.clear();
+	}
+	R_ReleaseEmptyChunks();
+}
+
+void R_ImagesLevelLoadEnd( void ) {
+	if ( !tr.images.items ) {
+		return;
+	}
+	s_sweepDue = ri.Milliseconds() + SWEEP_GRACE_MSEC;
+	if ( !s_sweepDue ) {
+		s_sweepDue = 1;
+	}
+	s_sweepFrames = 0;
+}
+
+// called as a frame begins, before anything is recorded
+void R_ImagesFrameSweep( void ) {
+	if ( s_sweepDue && ++s_sweepFrames >= SWEEP_GRACE_FRAMES && ri.Milliseconds() - s_sweepDue >= 0 && tr.images.items ) {
+		R_SweepUnusedKept();
+	}
+}
+
+static void allocate_and_bind_image_memory( image_t *image ) {
 	VkMemoryRequirements memory_requirements;
 	VkDeviceSize		alignment, size;
 	ImageChunk_t		*chunk;
-	int i;
+	memRange_t			r;
+	uint32_t			memoryType;
 
-	qvkGetImageMemoryRequirements(vk.device, image, &memory_requirements);
+	qvkGetImageMemoryRequirements(vk.device, image->handle, &memory_requirements);
 
 	// allow up to double the chunk size, if required
 	if ( memory_requirements.size > (vk.image_chunk_size * 2) ) {
@@ -1153,32 +1648,15 @@ static void allocate_and_bind_image_memory( VkImage image ) {
 			(int)(memory_requirements.size / 1024));
 	}
 
-	chunk = VK_NULL_HANDLE;
-
-	// Try to find an existing chunk of sufficient capacity.
 	alignment = memory_requirements.alignment;
-	for (i = 0; i < vk_world.num_image_chunks; i++) {
-		// ensure that memory region has proper alignment
-		VkDeviceSize offset = PAD(vk_world.image_chunks[i].used, alignment);
+	memoryType = vk_find_memory_type(memory_requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 
-		if (offset + memory_requirements.size <= vk_world.image_chunks[i].size) {
-			chunk = &vk_world.image_chunks[i];
-			chunk->used = offset + memory_requirements.size;
-			chunk->items++;
-			break;
-		}
-	}
-
-	// Allocate a new chunk in case we couldn't find suitable existing chunk.
-	if (chunk == NULL) {
+	if ( !R_ChunkRangeAlloc( memory_requirements.size, alignment, &r ) ) {
 		VkMemoryAllocateInfo alloc_info;
 		VkDeviceMemory memory;
 		VkResult result;
-
-		if (vk_world.num_image_chunks >= MAX_IMAGE_CHUNKS) {
-			Com_Error(ERR_DROP, "Image chunk limit has been reached");
-			vk_restart_swapchain( __func__ );
-		}
+		uint64_t freed = 0;
+		int slot;
 
 		// default size is sufficient or create larger chunk
 		if ( memory_requirements.size <= vk.image_chunk_size )
@@ -1190,30 +1668,69 @@ static void allocate_and_bind_image_memory( VkImage image ) {
 				(int)(memory_requirements.size / 1024));
 		}
 
+		// rather than grow past the budget, give up kept images this load has not asked for
+		if ( tr.images.count < s_imagesTotal && R_ChunkOverBudget( size, memoryType ) ) {
+			R_FreeUnusedKeptImages( &freed );
+			R_ReleaseEmptyChunks();
+			if ( R_ChunkRangeAlloc( memory_requirements.size, alignment, &r ) ) {
+				goto bind;
+			}
+		}
+
 		alloc_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
 		alloc_info.pNext = NULL;
 		alloc_info.allocationSize = size;
-		alloc_info.memoryTypeIndex = vk_find_memory_type(memory_requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+		alloc_info.memoryTypeIndex = memoryType;
 
 		result = VK_ALLOCATE_MEMORY(vk.device, &alloc_info, &memory, "imag memory" );
-		
+
+		// out of memory: give up the unused kept images and try again
+		if ( result < 0 && tr.images.count < s_imagesTotal ) {
+			R_FreeUnusedKeptImages( &freed );
+			R_ReleaseEmptyChunks();
+			if ( R_ChunkRangeAlloc( memory_requirements.size, alignment, &r ) ) {
+				goto bind;
+			}
+			result = VK_ALLOCATE_MEMORY(vk.device, &alloc_info, &memory, "imag memory" );
+		}
+
 		if (result < 0) {
 			ri.Error(ERR_DROP, "%s", va("GPU memory heap overflow: Code %i", result));
 			vk_restart_swapchain( __func__ );
 		}
 
-		chunk = &vk_world.image_chunks[vk_world.num_image_chunks];
+		for ( slot = 0; slot < vk_world.num_image_chunks; slot++ ) {
+			if ( vk_world.image_chunks[slot].memory == VK_NULL_HANDLE ) {
+				break;
+			}
+		}
+		if ( slot == vk_world.num_image_chunks ) {
+			if (vk_world.num_image_chunks >= MAX_IMAGE_CHUNKS) {
+				VK_FREE_MEMORY( vk.device, memory );
+				Com_Error(ERR_DROP, "Image chunk limit has been reached");
+			}
+			vk_world.num_image_chunks++;
+		}
+
+		chunk = &vk_world.image_chunks[slot];
 		chunk->memory = memory;
 		chunk->used = memory_requirements.size;
 		chunk->size = size;
 		chunk->items = 1;
+		s_chunkFree[slot].clear();
 
-		VK_SET_OBJECT_NAME(memory, va("image memory chunk %i", vk_world.num_image_chunks), VK_DEBUG_REPORT_OBJECT_TYPE_DEVICE_MEMORY_EXT);
+		VK_SET_OBJECT_NAME(memory, va("image memory chunk %i", slot), VK_DEBUG_REPORT_OBJECT_TYPE_DEVICE_MEMORY_EXT);
 
-		vk_world.num_image_chunks++;
+		r.chunk = slot;
+		r.offset = 0;
+		r.size = (uint32_t)memory_requirements.size;
 	}
 
-	VK_CHECK(qvkBindImageMemory(vk.device, image, chunk->memory, chunk->used - memory_requirements.size));
+bind:
+	image->memChunk = r.chunk;
+	image->memOffset = r.offset;
+	image->memSize = r.size;
+	VK_CHECK(qvkBindImageMemory(vk.device, image->handle, vk_world.image_chunks[r.chunk].memory, r.offset));
 }
 
 void vk_update_descriptor_set( image_t *image, qboolean mipmap ) {
@@ -1261,6 +1778,11 @@ void vk_create_image( image_t *image, int width, int height, int mip_levels ) {
 		qvkDestroyImage( vk.device, image->handle, NULL );
 		image->handle = VK_NULL_HANDLE;
 	}
+	if ( image->memSize ) {
+		const memRange_t r = { image->memChunk, image->memOffset, image->memSize };
+		s_pendingFree.push_back( r );
+		image->memSize = 0;
+	}
 
 	if ( image->view ) {
 		qvkDestroyImageView( vk.device, image->view, NULL );
@@ -1288,7 +1810,7 @@ void vk_create_image( image_t *image, int width, int height, int mip_levels ) {
 		desc.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 		VK_CHECK( qvkCreateImage( vk.device, &desc, NULL, &image->handle ) );
 
-		allocate_and_bind_image_memory( image->handle );
+		allocate_and_bind_image_memory( image );
 	}
 
 	// create image view
@@ -1318,14 +1840,7 @@ void vk_create_image( image_t *image, int width, int height, int mip_levels ) {
 	// create associated descriptor set
 	if ( image->descriptor_set == VK_NULL_HANDLE )
 	{
-		VkDescriptorSetAllocateInfo desc;
-
-		desc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-		desc.pNext = NULL;
-		desc.descriptorPool = vk.descriptor_pool;
-		desc.descriptorSetCount = 1;
-		desc.pSetLayouts = &vk.set_layout_sampler;
-		VK_CHECK( qvkAllocateDescriptorSets( vk.device, &desc, &image->descriptor_set ) );
+		vk_alloc_image_descriptor( image );
 	}
 
 	vk_update_descriptor_set( image, mip_levels > 1 ? qtrue : qfalse );
@@ -1337,6 +1852,8 @@ void vk_create_image( image_t *image, int width, int height, int mip_levels ) {
 
 static void vk_destroy_image_resources( VkImage *image, VkImageView *imageView )
 {
+	vk_flush_upload_batch();
+
 	if ( image != NULL ) {
 		if ( *image != VK_NULL_HANDLE ) {
 			qvkDestroyImage( vk.device, *image, NULL );
@@ -1353,15 +1870,20 @@ static void vk_destroy_image_resources( VkImage *image, VkImageView *imageView )
 
 
 void vk_delete_textures( void ) {
-	int i;
+	uint32_t i;
 
+	s_sweepDue = 0;
 	vk_wait_idle();
 
-	if ( tr.images.count == 0 ) {
+	if ( s_kept.items ) {
+		R_InitImagesPool();
+	}
+
+	if ( s_imagesTotal == 0 ) {
 		return;
 	}
 
-	for (i = 0; i < tr.images.count; i++) {
+	for (i = 0; i < s_imagesTotal; i++) {
 		image_t *img = tr.images.items[i];
 		vk_destroy_image_resources( &img->handle, &img->view );
 
@@ -1369,10 +1891,225 @@ void vk_delete_textures( void ) {
 	}
 
 	R_DestroyImagesPool();
+	Com_Memset( hashTable, 0, sizeof( hashTable ) );
 
 	Com_Memset(tr.scratchImage, 0, sizeof(tr.scratchImage));
 	Com_Memset(glState.currenttextures, 0, sizeof(glState.currenttextures));
 }
+
+// what a texture's pixels depend on besides its file and flags
+static unsigned int R_KeptImagesKey( void ) {
+	const int values[] = {
+		r_picmip->integer, r_roundImagesDown->integer, r_texturebits->integer, r_colorMipLevels->integer, r_simpleMipMaps->integer,
+		r_smartpicmip ? r_smartpicmip->integer : 0, r_mapOverBrightBits->integer, (int)vk.compressed_format, glConfig.maxTextureSize,
+		(int)glConfig.deviceSupportsGamma, (int)vk.fboActive, tr.overbrightBits, tr.identityLightByte
+	};
+	unsigned int h = 2166136261u;
+	size_t i;
+
+	for ( i = 0; i < sizeof( values ); i++ )
+		h = ( h ^ ( (const byte *)values )[i] ) * 16777619u;
+	for ( i = 0; i < 256; i++ )
+		h = ( h ^ s_intensitytable[i] ) * 16777619u;
+	for ( i = 0; i < 256; i++ )
+		h = ( h ^ s_gammatable[i] ) * 16777619u;
+	return h;
+}
+
+// with these an image depends on when in the load it was first asked for
+static qboolean R_KeptImagesAllowed( void ) {
+	return (qboolean)( r_nomip->integer == 0 && r_mapGreyScale->value == 0.0f );
+}
+
+/*
+the map-change shutdown: the images stay, unused, for the next R_Init
+*/
+qboolean vk_keep_textures( void ) {
+	uint32_t i;
+
+	if ( !vk.active || !R_KeptImagesAllowed() ) {
+		return qfalse;
+	}
+	if ( s_kept.items && !tr.images.items ) {
+		return qtrue;	// a second shutdown without an init between
+	}
+	if ( !tr.images.items || s_kept.items ) {
+		return qfalse;
+	}
+	if ( s_sweepDue ) {
+		R_SweepUnusedKept();
+	}
+
+	vk_wait_idle();
+
+	for ( i = 0; i < s_imagesTotal; i++ ) {
+		tr.images.items[i]->descriptor_set = VK_NULL_HANDLE;	// the pool is reset
+	}
+
+	s_kept.items = tr.images.items;
+	s_kept.total = s_imagesTotal;
+	s_kept.capacity = tr.images.capacity;
+
+	tr.images.items = NULL;
+	tr.images.count = 0;
+	tr.images.capacity = 0;
+	s_imagesTotal = 0;
+
+	Com_Memset(tr.scratchImage, 0, sizeof(tr.scratchImage));
+	Com_Memset(glState.currenttextures, 0, sizeof(glState.currenttextures));
+	return qtrue;
+}
+
+// past this many chunks everything kept goes; memory is otherwise held in check by R_ImagesLevelLoadEnd and the budget
+static qboolean R_KeptImagesOverBudget( void ) {
+	return (qboolean)( vk_world.num_image_chunks > MAX_IMAGE_CHUNKS / 2 );
+}
+
+// a file in a folder now wins over the pk3 a kept image was read from
+static qboolean R_KeptImageHasLooseFile( const char *name ) {
+	static const char *extensions[] = { "jpg", "png", "tga" };
+	char stripped[MAX_QPATH];
+	size_t i;
+
+	if ( ri.FS_LooseFileExists( name ) ) {
+		return qtrue;
+	}
+	COM_StripExtension( name, stripped, sizeof( stripped ) );
+	for ( i = 0; i < ARRAY_LEN( extensions ); i++ ) {
+		if ( ri.FS_LooseFileExists( va( "%s.%s", stripped, extensions[i] ) ) ) {
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
+static image_t *R_FindKeptImage( const char *name ) {
+	image_t *image;
+
+	if ( tr.images.count == s_imagesTotal ) {
+		return NULL;
+	}
+	for ( image = hashTable[generateHashValue( name )]; image; image = image->next ) {
+		if ( image->loadGen != s_imageLoadGen && !Q_stricmp( name, image->imgName ) ) {
+			return image;
+		}
+	}
+	return NULL;
+}
+
+// everything R_CreateImage does to a new image, also for a kept one that is built again
+// the flags an image ends up with: a name can change what was asked
+static imgFlags_t R_EffectiveImageFlags( const char *name, int namelen, imgFlags_t flags ) {
+	int out = flags;
+
+    if (namelen > 6 && Q_stristr(name, "maps/") == name && Q_stristr(name + 6, "/lm_") != NULL) {
+        // external lightmap atlases stored in maps/<mapname>/lm_XXXX textures
+        //image->flags = IMGFLAG_NOLIGHTSCALE | IMGFLAG_NO_COMPRESSION | IMGFLAG_NOSCALE | IMGFLAG_COLORSHIFT;
+		out |= IMGFLAG_NO_COMPRESSION | IMGFLAG_NOSCALE;
+    }
+	if (r_smartpicmip && r_smartpicmip->integer && Q_stricmpn(name, "textures/", 9)) {
+		out &= ~(IMGFLAG_PICMIP);
+	}
+	return (imgFlags_t)out;
+}
+
+struct workerScratch_t {
+	imageScratch_t s;
+	workerScratch_t() {
+		memset( &s, 0, sizeof( s ) );
+		s.upload.worker = s.resample.worker = s.mip.worker = s.compress.worker = s.convert.worker = qtrue;
+	}
+	~workerScratch_t() {
+		free( s.upload.buffer ); free( s.resample.buffer ); free( s.mip.buffer ); free( s.compress.buffer ); free( s.convert.buffer );
+	}
+};
+
+// main thread, when a predecode job is made: can its upload data be built ahead, and from what
+static qboolean R_PrepareUploadArg( const char *name, int arg, predecodePrep_t *in ) {
+	// r_nomip and r_mapGreyScale make the result depend on when in a load the image is asked for
+	if ( r_nomip->integer || r_mapGreyScale->value > 0 || !r_simpleMipMaps->integer
+		|| ( r_texturebits->integer && r_texturebits->integer <= 16 ) ) {
+		return qfalse;
+	}
+	in->v[0] = arg;
+	in->v[1] = (int)R_KeptImagesKey();
+	return qtrue;
+}
+
+// predecode thread
+static void *R_PrepareUpload( const char *file, const byte *pic, int width, int height, const predecodePrep_t *in ) {
+	static thread_local workerScratch_t scratch;
+
+	if ( ( width & ( width - 1 ) ) || ( height & ( height - 1 ) ) || width > 2048 || height > 2048 ) {
+		return NULL;
+	}
+	const imgFlags_t flags = R_EffectiveImageFlags( file, (int)strlen( file ) + 1, (imgFlags_t)in->v[0] );
+	if ( vk.compressed_format && !( flags & IMGFLAG_NO_COMPRESSION ) ) {
+		return NULL;
+	}
+	Image_Upload_Data up;
+	int format = 0;
+	vk_generate_upload( flags, width, height, &format, qfalse, &scratch.s, (byte *)pic, &up );
+
+	imagePrepared_t *out = (imagePrepared_t *)malloc( sizeof( *out ) + up.buffer_size );
+	if ( !out ) {
+		return NULL;
+	}
+	out->flags = flags;
+	out->width = width;
+	out->height = height;
+	out->key = (unsigned)in->v[1];
+	out->format = format;
+	out->baseWidth = up.base_level_width;
+	out->baseHeight = up.base_level_height;
+	out->mips = up.mip_levels;
+	out->size = up.buffer_size;
+	memcpy( out + 1, up.buffer, up.buffer_size );
+	return out;
+}
+
+static imagePrepared_t *R_TakePreparedUpload( image_t *image, byte *pic ) {
+	if ( !pic || pic != s_preparedPic ) {
+		return NULL;
+	}
+	s_preparedPic = NULL;
+	imagePrepared_t *p = (imagePrepared_t *)R_PredecodeTakePrepared( pic );
+	if ( !p ) {
+		return NULL;
+	}
+	if ( p->flags != (int)image->flags || p->width != image->width || p->height != image->height || p->key != R_KeptImagesKey() ) {
+		free( p );
+		return NULL;
+	}
+	return p;
+}
+
+static void R_SetupImage( image_t *image, byte *pic, int width, int height, imgFlags_t flags, int namelen ) {
+	image->loadGen = s_imageLoadGen;
+	image->reqFlags = flags;
+	image->noCarry = qfalse;
+
+    image->flags = R_EffectiveImageFlags( image->imgName, namelen, flags );
+    image->width = width;
+    image->height = height;
+
+    if (flags & IMGFLAG_CLAMPTOBORDER)
+        image->wrapClampMode = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+    else if (flags & IMGFLAG_CLAMPTOEDGE)
+        image->wrapClampMode = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    else
+        image->wrapClampMode = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+
+    vk_upload_image( image, pic );
+	
+#if 0
+	const char *psNewName = GenerateImageMappingName(name);
+	//Q_strncpyz(image->imgName, psNewName, sizeof(image->imgName));
+	R_Add_AllocatedImage(image);
+#endif 
+
+}
+
 
 image_t *R_CreateImage( const char *name, byte *pic, int width, int height, imgFlags_t flags ){
     image_t				*image;
@@ -1393,51 +2130,24 @@ image_t *R_CreateImage( const char *name, byte *pic, int width, int height, imgF
 
     //image = (image_t*)Z_Malloc(sizeof(*image) + namelen + namelen2, TAG_IMAGE_T, qtrue);
     //image = (image_t*)ri.Hunk_Alloc(sizeof(*image) + namelen, h_low);
-	image = (image_t*)Z_Malloc(sizeof(*image) + namelen, TAG_IMAGE_T);
-	Com_Memset(image, 0, sizeof(*image) + namelen);
+	image = R_FindKeptImage( name );
+	if ( image ) {
+		R_UseKeptImage( image );
+	} else {
+		image = (image_t*)Z_Malloc(sizeof(*image) + namelen, TAG_IMAGE_T);
+		Com_Memset(image, 0, sizeof(*image) + namelen);
 
-    image->imgName = (char*)(image + 1);
-    strcpy(image->imgName, name);
+		image->imgName = (char*)(image + 1);
+		strcpy(image->imgName, name);
 
-    hash = generateHashValue(name);
-    image->next = hashTable[hash];
-    hashTable[hash] = image;
+		hash = generateHashValue(name);
+		image->next = hashTable[hash];
+		hashTable[hash] = image;
 
-    R_AddImageToPool(image);
-
-    image->flags = flags;
-    image->width = width;
-    image->height = height;
-
-    if (namelen > 6 && Q_stristr(image->imgName, "maps/") == image->imgName && Q_stristr(image->imgName + 6, "/lm_") != NULL) {
-        // external lightmap atlases stored in maps/<mapname>/lm_XXXX textures
-        //image->flags = IMGFLAG_NOLIGHTSCALE | IMGFLAG_NO_COMPRESSION | IMGFLAG_NOSCALE | IMGFLAG_COLORSHIFT;
-		image->flags |= IMGFLAG_NO_COMPRESSION | IMGFLAG_NOSCALE;
-    }
-
-    if (flags & IMGFLAG_CLAMPTOBORDER)
-        image->wrapClampMode = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
-    else if (flags & IMGFLAG_CLAMPTOEDGE)
-        image->wrapClampMode = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    else
-        image->wrapClampMode = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-
-	if (r_smartpicmip && r_smartpicmip->integer && Q_stricmpn(name, "textures/", 9)) {
-		image->flags &= ~(IMGFLAG_PICMIP);
+		R_AddImageToPool(image);
 	}
 
-	image->handle = VK_NULL_HANDLE;
-	image->view = VK_NULL_HANDLE;
-	image->descriptor_set = VK_NULL_HANDLE;
-
-    vk_upload_image( image, pic );
-	
-#if 0
-	const char *psNewName = GenerateImageMappingName(name);
-	//Q_strncpyz(image->imgName, psNewName, sizeof(image->imgName));
-	R_Add_AllocatedImage(image);
-#endif 
-
+	R_SetupImage( image, pic, width, height, flags, namelen );
     return image;
 }
 
@@ -1451,6 +2161,7 @@ image_t *R_FindImageFile( const char *name, imgFlags_t flags ){
 		{
 			return NULL;
 		}
+		R_PredecodeNote( name, (int)flags );
 
         hash = generateHashValue(name);
 
@@ -1462,8 +2173,19 @@ image_t *R_FindImageFile( const char *name, imgFlags_t flags ){
 			return image;
 		}
 #endif
+        image_t *rebuild = NULL;
         for (image = hashTable[hash]; image; image = image->next) {
             if (!Q_stricmp(name, image->imgName)) {
+                if ( image->loadGen != s_imageLoadGen ) {
+                    // kept from an earlier load
+                    if ( image->noCarry || image->reqFlags != flags || image->view == VK_NULL_HANDLE
+                        || ri.FS_SearchIdentity() != s_keptSearchIdentity || R_KeptImageHasLooseFile( name ) ) {
+                        rebuild = image;
+                        break;
+                    }
+                    R_UseKeptImage( image );
+                    return image;
+                }
                 // the white image can be used with any set of parms, but other mismatches are errors
                 if (strcmp(name, "*white")) {
                     if (image->flags != flags) {
@@ -1477,6 +2199,7 @@ image_t *R_FindImageFile( const char *name, imgFlags_t flags ){
         //
         // load the pic from disk
         //
+        const int looseReads = ri.FS_LooseReadCount();
         R_LoadImage(name, &pic, &width, &height);
         if (pic == NULL) {
             return NULL;
@@ -1509,9 +2232,48 @@ image_t *R_FindImageFile( const char *name, imgFlags_t flags ){
             }
 		}
 
-        image = R_CreateImage(name, pic, width, height, flags);
+        s_preparedPic = ( tr.mapLoading && r_mapGreyScale->value > 0 ) ? NULL : pic;
+        if ( rebuild ) {
+            image = rebuild;
+            R_UseKeptImage( image );
+            R_SetupImage( image, pic, width, height, flags, (int)strlen( name ) + 1 );
+        } else {
+            image = R_CreateImage(name, pic, width, height, flags);
+        }
+        s_preparedPic = NULL;
+        // a loose file, or a lookup under a pak list that changed since this load began
+        if ( ri.FS_LooseReadCount() != looseReads || ri.FS_SearchIdentity() != s_keptSearchIdentity ) {
+            image->noCarry = qtrue;
+        }
         ri.Z_Free(pic);
         return image;
+}
+
+// hint for an image a lookup would have to read
+void R_PredecodeImage( const char *name )
+{
+	if ( !name || !name[0] || name[0] == '*' || name[0] == '$' ) {
+		return;
+	}
+	for ( image_t *image = hashTable[generateHashValue( name )]; image; image = image->next ) {
+		if ( !Q_stricmp( name, image->imgName ) ) {
+			if ( image->loadGen == s_imageLoadGen || ( !image->noCarry && image->view != VK_NULL_HANDLE ) ) {
+				return;
+			}
+			break;
+		}
+	}
+	R_PredecodeHint( name );
+}
+
+// NULL ends and saves the list, "" drops it
+void RE_ImageHints( const char *list )
+{
+	if ( list && list[0] ) {
+		R_PredecodeListBegin( list, R_PredecodeImage );
+	} else {
+		R_PredecodeListEnd( (qboolean)!list );
+	}
 }
 
 void RE_UploadCinematic( int cols, int rows, const byte *data, int client, qboolean dirty )
@@ -1788,10 +2550,25 @@ void R_InitImages( void )
 	for ( i = 0; i < 256; i++ )
 		s_gammatable_linear[i] = (unsigned char)i;
 
-	Com_Memset(hashTable, 0, sizeof(hashTable));
-
     // build brightness translation tables
     R_SetColorMappings();
+
+	R_PredecodeSetPrepare( R_PrepareUploadArg, R_PrepareUpload );
+
+	s_imageLoadGen++;
+	const unsigned int key = R_KeptImagesKey();
+	const int searchIdentity = ri.FS_SearchIdentity();
+
+	if ( s_imagesTotal && ( key != s_keptKey || searchIdentity != s_keptSearchIdentity || !R_KeptImagesAllowed() || R_KeptImagesOverBudget() ) ) {
+		vk_delete_textures();
+		vk_free_image_chunks();
+		R_InitImagesPool();
+	}
+	if ( !s_imagesTotal ) {
+		Com_Memset(hashTable, 0, sizeof(hashTable));
+	}
+	s_keptKey = key;
+	s_keptSearchIdentity = searchIdentity;
 
 	// create default texture and white texture
 	R_CreateBuiltinImages();

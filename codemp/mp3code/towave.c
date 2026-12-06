@@ -124,6 +124,7 @@ decode (standard decoder) reduction_code:
              2 = quarter rate
 
 -----------------------------------------------------------*/
+#include "mp3tls.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <float.h>
@@ -170,7 +171,7 @@ typedef struct id3v1_1 {
     char genre;
 } id3v1_1;	// 128 bytes in size
 
-id3v1_1 *gpTAG;
+MP3_TLS id3v1_1 *gpTAG;
 #define BYTESREMAINING_ACCOUNT_FOR_REAR_TAG(_pvData, _iBytesRemaining)								\
 																									\
 	/* account for trailing ID3 tag in _iBytesRemaining */											\
@@ -187,7 +188,7 @@ id3v1_1 *gpTAG;
 /********  pcm buffer ********/
 
 #define PCM_BUFBYTES  60000U	// more than enough to cover the largest that one packet will ever expand to
-char PCM_Buffer[PCM_BUFBYTES];	// better off being declared, so we don't do mallocs in this module (MAC reasons)
+MP3_TLS char PCM_Buffer[PCM_BUFBYTES];	// better off being declared, so we don't do mallocs in this module (MAC reasons)
 
    typedef struct
    {
@@ -237,9 +238,9 @@ const int freq_limit		= 24000;	// no idea what this is about, but it's always th
 
 // the entire decode mechanism uses this now...
 //
-MP3STREAM _MP3Stream;
-LP_MP3STREAM pMP3Stream = &_MP3Stream;
-int bFastEstimateOnly = 0;	// MUST DEFAULT TO THIS VALUE!!!!!!!!!
+MP3_TLS MP3STREAM _MP3Stream;
+MP3_TLS LP_MP3STREAM pMP3Stream;
+MP3_TLS int bFastEstimateOnly = 0;	// MUST DEFAULT TO THIS VALUE!!!!!!!!!
 
 
 // char *return is NZ for any errors (no trailing CR!)
@@ -258,6 +259,7 @@ char *C_MP3_IsValid(void *pvData, int iDataLen, int bStereoDesired)
 //	int iIgnoreThisForNowIJustNeedItToBreakpointOnToReadAValue = sizeof(MP3STREAM);
 //#endif
 
+	pMP3Stream = &_MP3Stream;
 	memset(pMP3Stream,0,sizeof(*pMP3Stream));
 
 	iFrameBytes = head_info3( pvData, iDataLen/2, &head, &iBitRate, &iRealDataStart);
@@ -334,6 +336,7 @@ char* C_MP3_GetHeaderData(void *pvData, int iDataLen, int *piRate, int *piWidth,
 	int iBitRate;
 	int iFrameBytes;
 
+	pMP3Stream = &_MP3Stream;
 	memset(pMP3Stream,0,sizeof(*pMP3Stream));
 
 	iFrameBytes = head_info3( pvData, iDataLen/2, &head, &iBitRate, &iRealDataStart);
@@ -388,6 +391,7 @@ char *C_MP3_GetUnpackedSize(void *pvData, int iSourceBytesRemaining, int *piUnpa
 	DEC_INFO decinfo;
 	IN_OUT	 x;
 
+	pMP3Stream = &_MP3Stream;
 	memset(pMP3Stream,0,sizeof(*pMP3Stream));
 
 #define iSourceReadIndex iRealDataStart
@@ -489,6 +493,7 @@ char *C_MP3_UnpackRawPCM( void *pvData, int iSourceBytesRemaining, int *piUnpack
 	DEC_INFO decinfo;
 	IN_OUT	 x;
 
+	pMP3Stream = &_MP3Stream;
 	memset(pMP3Stream,0,sizeof(*pMP3Stream));
 
 #define iSourceReadIndex iRealDataStart

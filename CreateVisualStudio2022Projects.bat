@@ -11,6 +11,13 @@ if not defined FOUND (
 ) else (
 	echo Found CMake!
 )
+set FOUND=
+for %%X in (nasm.exe) do (set FOUND=%%~$PATH:X)
+if not defined FOUND (
+	echo NASM was not found: JPEG loading will use the slower C code. Install it from
+	echo https://www.nasm.us/ and add it to PATH, or pass -D CMAKE_ASM_NASM_COMPILER=...
+	echo.
+)
 if not exist build\nul (mkdir build)
 pushd build
 cmake -G "Visual Studio 17 2022" -A Win32 -D CMAKE_INSTALL_PREFIX=../install ..

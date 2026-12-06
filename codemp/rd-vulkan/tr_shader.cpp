@@ -2204,28 +2204,28 @@ static const char *FindShaderInShaderText( const char *shadername ) {
 		}
 	}
 
-	p = s_shaderText;
-
-	if (!p) {
-		return NULL;
-	}
-
-	// look for label
-	while (1) {
-		token = COM_ParseExt(&p, qtrue);
-		if (token[0] == 0) {
-			break;
-		}
-
-		if (!Q_stricmp(token, shadername)) {
-			return p;
-		}
-		else {
-			// skip the definition
-			SkipBracedSection(&p, 0);
-		}
-	}
 	return NULL;
+}
+
+// names the image files a shader not registered yet will read
+void R_PredecodeShader( const char *name ) {
+	char strippedName[MAX_QPATH];
+
+	if ( !name[0] || name[0] == '*' || name[0] == '[' ) {
+		return;
+	}
+	COM_StripExtension( name, strippedName, sizeof( strippedName ) );
+	for ( shader_t *sh = hashTable[generateHashValue( strippedName, FILE_HASH_SIZE )]; sh; sh = sh->next ) {
+		if ( !Q_stricmp( sh->name, strippedName ) ) {
+			return;
+		}
+	}
+	const char *text = FindShaderInShaderText( strippedName );
+	if ( text ) {
+		R_PredecodeShaderText( text, R_PredecodeImage );
+	} else {
+		R_PredecodeImage( strippedName );
+	}
 }
 
 /*

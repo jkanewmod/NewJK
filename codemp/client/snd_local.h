@@ -93,9 +93,13 @@ typedef struct sfx_s {
 	ALuint		Buffer;
 #endif
 	char		*lipSyncData;
+	qboolean	bLoadPending;				// unpack queued, no sample data yet
 
 	struct sfx_s	*next;					// only used because of hash table when registering
 } sfx_t;
+
+extern qboolean s_loadDeferAllowed;
+void S_FinishSoundLoads( void );
 
 typedef struct dma_s {
 	int			channels;

@@ -199,7 +199,7 @@ static void table_init()
 {
    int i, j;
    int code;
-   static int iOnceOnly=0;
+   static MP3_TLS int iOnceOnly=0;
 
    if (!iOnceOnly++)
    {
@@ -260,7 +260,7 @@ int audio_decode_init(MPEG_HEAD * h, int framebytes_arg,
 		      int freq_limit)
 {
    int i, j, k;
-   static int first_pass = 1;
+   static MP3_TLS int first_pass = 1;
    int abcd_index;
    long samprate;
    int limit;

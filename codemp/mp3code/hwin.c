@@ -31,6 +31,7 @@ Layer III
 hybrid window/filter
 
 ******************************************************************/
+#include "mp3tls.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <float.h>
@@ -42,7 +43,7 @@ hybrid window/filter
 typedef float ARRAY36[36];
 
 /*-- windows by block type --*/
-static float win[4][36];	// effectively a constant
+static MP3_TLS float win[4][36];	// effectively a constant
 
 
 /*====================================================================*/

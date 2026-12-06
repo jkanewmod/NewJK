@@ -288,9 +288,118 @@ void user_read_data( png_structp png_ptr, png_bytep data, png_size_t length ) {
 	reader->ReadBytes (data, length);
 }
 
+// no prints and no engine calls: usable off the main thread
+struct quietPNG_t {
+	const byte *buf;
+	size_t len, offset;
+	bool warned;
+};
+
+static void R_PNGQuietRead( png_structp png_ptr, png_bytep data, png_size_t length ) {
+	quietPNG_t *q = (quietPNG_t *)png_get_io_ptr( png_ptr );
+	if ( length > q->len - q->offset ) {
+		png_error( png_ptr, "eof" );
+	}
+	memcpy( data, q->buf + q->offset, length );
+	q->offset += length;
+}
+
+static void R_PNGQuietError( png_structp png_ptr, png_const_charp ) {
+	longjmp( png_jmpbuf( png_ptr ), 1 );
+}
+
+static void R_PNGQuietWarning( png_structp png_ptr, png_const_charp ) {
+	((quietPNG_t *)png_get_error_ptr( png_ptr ))->warned = true;
+}
+
+qboolean R_PNGPeek( const byte *file, int len, int *width, int *height )
+{
+	if ( len < 33 || !png_check_sig( (png_bytep)file, 8 ) || memcmp( file + 12, "IHDR", 4 ) ) {
+		return qfalse;
+	}
+	const unsigned w = ( (unsigned)file[16] << 24 ) | ( file[17] << 16 ) | ( file[18] << 8 ) | file[19];
+	const unsigned h = ( (unsigned)file[20] << 24 ) | ( file[21] << 16 ) | ( file[22] << 8 ) | file[23];
+	if ( !w || !h || w > 4096 || h > 4096 || !IsPowerOfTwo( w ) || !IsPowerOfTwo( h ) ) {
+		return qfalse;
+	}
+	if ( file[24] != 8 || ( file[25] != PNG_COLOR_TYPE_RGB && file[25] != PNG_COLOR_TYPE_RGBA ) || file[28] != 0 ) {
+		return qfalse;
+	}
+	*width = w;
+	*height = h;
+	return qtrue;
+}
+
+// PNGFileReader::Read's decode into a buffer of the peeked size; false on anything it would report
+qboolean R_PNGDecodeInto( const byte *file, int len, byte *out, int width, int height )
+{
+	quietPNG_t q = { file, (size_t)len, 8, false };
+	png_structp png_ptr;
+	png_infop info_ptr = NULL;
+	byte **rows;
+
+	if ( len < 8 || !png_check_sig( (png_bytep)file, 8 ) ) {
+		return qfalse;
+	}
+	rows = (byte **)malloc( sizeof( byte * ) * height );
+	if ( !rows ) {
+		return qfalse;
+	}
+	png_ptr = png_create_read_struct( PNG_LIBPNG_VER_STRING, &q, R_PNGQuietError, R_PNGQuietWarning );
+	if ( !png_ptr ) {
+		free( rows );
+		return qfalse;
+	}
+	if ( setjmp( png_jmpbuf( png_ptr ) ) ) {
+		png_destroy_read_struct( &png_ptr, &info_ptr, NULL );
+		free( rows );
+		return qfalse;
+	}
+	info_ptr = png_create_info_struct( png_ptr );
+	if ( !info_ptr ) {
+		png_error( png_ptr, "info" );
+	}
+
+	png_set_read_fn( png_ptr, (png_voidp)&q, R_PNGQuietRead );
+#ifdef PNG_HANDLE_AS_UNKNOWN_SUPPORTED
+	png_set_keep_unknown_chunks( png_ptr, PNG_HANDLE_CHUNK_NEVER, NULL, -1 );
+#endif
+	png_set_sig_bytes( png_ptr, 8 );
+	png_read_info( png_ptr, info_ptr );
+
+	png_uint_32 width_, height_;
+	int depth, colortype;
+	png_get_IHDR( png_ptr, info_ptr, &width_, &height_, &depth, &colortype, NULL, NULL, NULL );
+	if ( (int)width_ != width || (int)height_ != height || depth != 8
+		|| ( colortype != PNG_COLOR_TYPE_RGB && colortype != PNG_COLOR_TYPE_RGBA ) ) {
+		png_error( png_ptr, "format" );
+	}
+	if ( colortype == PNG_COLOR_TYPE_RGB ) {
+		png_set_add_alpha( png_ptr, 0xff, PNG_FILLER_AFTER );
+	}
+	png_read_update_info( png_ptr, info_ptr );
+	if ( png_get_rowbytes( png_ptr, info_ptr ) != (png_size_t)width * 4 ) {
+		png_error( png_ptr, "rowbytes" );
+	}
+
+	for ( int i = 0; i < height; i++ ) {
+		rows[i] = out + (size_t)i * 4 * width;
+	}
+	png_read_image( png_ptr, rows );
+	png_read_end( png_ptr, NULL );
+
+	png_destroy_read_struct( &png_ptr, &info_ptr, NULL );
+	free( rows );
+	return (qboolean)!q.warned;
+}
+
 // Loads a PNG image from file.
 void LoadPNG ( const char *filename, byte **data, int *width, int *height )
 {
+	if ( R_PredecodeTake( filename, data, width, height ) ) {
+		return;
+	}
+
 	char *buf = NULL;
 	int len = ri->FS_ReadFile (filename, (void **)&buf);
 	if ( len < 0 || buf == NULL )

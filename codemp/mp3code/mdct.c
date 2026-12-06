@@ -38,6 +38,7 @@ inplace ok.
 
 ******************************************************************/
 
+#include "mp3tls.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <float.h>
@@ -45,13 +46,13 @@ inplace ok.
 
 
 /*------ 18 point xform -------*/
-float mdct18w[18];		// effectively constant
-float mdct18w2[9];		//  "  "
-float coef[9][4];		//  "  "
+MP3_TLS float mdct18w[18];		// effectively constant
+MP3_TLS float mdct18w2[9];		//  "  "
+MP3_TLS float coef[9][4];		//  "  "
 
-float mdct6_3v[6];		//  "  "
-float mdct6_3v2[3];		//  "  "
-float coef87;			//  "  "
+MP3_TLS float mdct6_3v[6];		//  "  "
+MP3_TLS float mdct6_3v2[3];		//  "  "
+MP3_TLS float coef87;			//  "  "
 
 typedef struct
 {
@@ -61,20 +62,24 @@ typedef struct
 }
 IMDCT_INIT_BLOCK;
 
-static const IMDCT_INIT_BLOCK imdct_info_18 =
-{mdct18w, mdct18w2, coef};
-static const IMDCT_INIT_BLOCK imdct_info_6 =
-{mdct6_3v, mdct6_3v2, &coef87};
+static MP3_TLS IMDCT_INIT_BLOCK imdct_info_18;
+static MP3_TLS IMDCT_INIT_BLOCK imdct_info_6;
 
 
 
 /*====================================================================*/
 const IMDCT_INIT_BLOCK *imdct_init_addr_18()
 {
+   imdct_info_18.w = mdct18w;
+   imdct_info_18.w2 = mdct18w2;
+   imdct_info_18.coef = coef;
    return &imdct_info_18;
 }
 const IMDCT_INIT_BLOCK *imdct_init_addr_6()
 {
+   imdct_info_6.w = mdct6_3v;
+   imdct_info_6.w2 = mdct6_3v2;
+   imdct_info_6.coef = &coef87;
    return &imdct_info_6;
 }
 /*--------------------------------------------------------------------*/

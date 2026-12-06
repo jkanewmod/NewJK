@@ -41,6 +41,7 @@ is_process does ms or stereo in "forbidded sf regions"
 
 ******************************************************************/
 
+#include "mp3tls.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <float.h>
@@ -52,7 +53,7 @@ is_process does ms or stereo in "forbidded sf regions"
 typedef float ARRAY2[2];
 typedef float ARRAY8_2[8][2];
 
-float csa[8][2];		/* antialias */		// effectively constant
+MP3_TLS float csa[8][2];		/* antialias */		// effectively constant
 
 /* pMP3Stream->nBand[0] = long, pMP3Stream->nBand[1] = short */
 ////@@@@extern int pMP3Stream->nBand[2][22];
@@ -61,14 +62,14 @@ float csa[8][2];		/* antialias */		// effectively constant
 /* intensity stereo */
 /* if ms mode quant pre-scales all values by 1.0/sqrt(2.0) ms_mode in table
    compensates   */
-static float lr[2][8][2];	/* [ms_mode 0/1][sf][left/right]  */	// effectively constant
+static MP3_TLS float lr[2][8][2];	/* [ms_mode 0/1][sf][left/right]  */	// effectively constant
 
 
 /* intensity stereo MPEG2 */
 /* lr2[intensity_scale][ms_mode][sflen_offset+sf][left/right] */
 typedef float ARRAY2_64_2[2][64][2];
 typedef float ARRAY64_2[64][2];
-static float lr2[2][2][64][2];		// effectively constant
+static MP3_TLS float lr2[2][2][64][2];		// effectively constant
 
 
 /*===============================================================*/

@@ -1220,8 +1220,12 @@ void vk_begin_frame( void )
 	if ( vk.frame_count++ ) // might happen during stereo rendering
 		return;
 
+	R_ImagesFrameSweep();
+
 #ifdef USE_UPLOAD_QUEUE
 	vk_flush_staging_buffer( qtrue );
+#else
+	vk_flush_upload_batch();
 #endif
 
 	vk.cmd = &vk.tess[ vk.cmd_index ];
@@ -1405,13 +1409,32 @@ void vk_queue_wait_idle( void )
 	VK_CHECK( qvkQueueWaitIdle( vk.queue ) );
 }
 
-void vk_release_resources( void ) {
+void vk_free_image_chunks( void ) {
+    int i;
+
+    for (i = 0; i < vk_world.num_image_chunks; i++)
+        if (vk_world.image_chunks[i].memory != VK_NULL_HANDLE)
+            VK_FREE_MEMORY(vk.device, vk_world.image_chunks[i].memory);
+    vk_world.num_image_chunks = 0;
+    vk_reset_image_memory();
+}
+
+void vk_release_resources( qboolean keepImages ) {
     uint32_t i, j;
+    static ImageChunk_t keptChunks[MAX_IMAGE_CHUNKS];
+    int numKeptChunks = 0;
 
     vk_wait_idle();
 
-    for (i = 0; i < vk_world.num_image_chunks; i++)
-        VK_FREE_MEMORY(vk.device, vk_world.image_chunks[i].memory);
+    if ( keepImages ) {
+        numKeptChunks = vk_world.num_image_chunks;
+        Com_Memcpy( keptChunks, vk_world.image_chunks, sizeof( keptChunks[0] ) * numKeptChunks );
+    } else {
+        for (i = 0; i < vk_world.num_image_chunks; i++)
+            if (vk_world.image_chunks[i].memory != VK_NULL_HANDLE)
+                VK_FREE_MEMORY(vk.device, vk_world.image_chunks[i].memory);
+        vk_reset_image_memory();
+    }
 
     vk_clean_staging_buffer();
 
@@ -1458,6 +1481,11 @@ void vk_release_resources( void ) {
 #endif
 
     Com_Memset(&vk_world, 0, sizeof(vk_world));
+
+    if ( numKeptChunks ) {
+        vk_world.num_image_chunks = numKeptChunks;
+        Com_Memcpy( vk_world.image_chunks, keptChunks, sizeof( keptChunks[0] ) * numKeptChunks );
+    }
 
     // Reset geometry buffers offsets
     for (i = 0; i < NUM_COMMAND_BUFFERS; i++) {

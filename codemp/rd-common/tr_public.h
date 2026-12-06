@@ -283,6 +283,8 @@ typedef struct refexport_s {
 		// exposed so the client can cull without duplicating the renderer's view state
 		const cplane_t*		(*GetFrustum)							();
 		const vec_t*		(*GetViewPosition)						();
+		// names a stretch of image loading: "menu" or "load"; NULL ends it, "" ends it unsaved
+		void				(*ImageHints)							( const char *list );
 	} ext;
 
 } refexport_t;
@@ -404,6 +406,12 @@ typedef struct refimport_s {
 	void			*(*VK_GetInstanceProcAddress)		( void );
 	qboolean		(*VK_createSurfaceImpl)				( VkInstance instance, VkSurfaceKHR *surface );
 	void			(*VK_destroyWindow)					( void );
+
+	int				(*FS_SearchIdentity)				( void );
+	int				(*FS_LooseReadCount)				( void );
+	qboolean		(*FS_LooseFileExists)				( const char *filename );
+	int				(*FS_Prefetch)						( const char *qpath, qboolean urgent );
+	void			(*FS_PrefetchClear)					( void );
 } refimport_t;
 
 // this is the only function actually exported at the linker level

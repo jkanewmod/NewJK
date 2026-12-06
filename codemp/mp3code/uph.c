@@ -31,6 +31,7 @@ Layer 3 audio
 
 
 ******************************************************************/
+#include "mp3tls.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <float.h>
@@ -120,7 +121,7 @@ static const HUFF_SETUP table_look[] =
 };
 
 /*========================================================*/
-extern BITDAT bitdat;
+extern MP3_TLS BITDAT bitdat;
 
 /*------------- get n bits from bitstream -------------*/
 /* unused

@@ -33,6 +33,7 @@ ____________________________________________________________________________*/
 
 ******************************************************************/
 
+#include "mp3tls.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <float.h>
@@ -67,25 +68,25 @@ static const int pretab[2][22] =
 /* 8 bit plus 2 lookup x = pow(2.0, 0.25*(global_gain-210)) */
 /* two extra slots to do 1/sqrt(2) scaling for ms */
 /* 4 extra slots to do 1/2 scaling for cvt to mono */
-static float look_global[256 + 2 + 4];		// effectively constant
+static MP3_TLS float look_global[256 + 2 + 4];		// effectively constant
 
 /*-------- scaling lookup
 x = pow(2.0, -0.5*(1+scalefact_scale)*scalefac + preemp)
 look_scale[scalefact_scale][preemp][scalefac]
 -----------------------*/
-static float look_scale[2][4][32];			// effectively constant
+static MP3_TLS float look_scale[2][4][32];			// effectively constant
 typedef float LS[4][32];
 
 
 /*--- iSample**(4/3) lookup, -32<=i<=31 ---*/
 #define ISMAX 32
-static float look_pow[2 * ISMAX];			// effectively constant
+static MP3_TLS float look_pow[2 * ISMAX];			// effectively constant
 
 /*-- pow(2.0, -0.25*8.0*subblock_gain) --*/
-static float look_subblock[8];				// effectively constant
+static MP3_TLS float look_subblock[8];				// effectively constant
 
 /*-- reorder buffer ---*/
-static float re_buf[192][3];				// used by dequant() below, but only during func (as workspace)
+static MP3_TLS float re_buf[192][3];				// used by dequant() below, but only during func (as workspace)
 typedef float ARRAY3[3];
 
 

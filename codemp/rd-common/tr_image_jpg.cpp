@@ -33,6 +33,96 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
  */
 
 #include <jpeglib.h>
+#include <setjmp.h>
+
+// no prints and no engine calls: usable off the main thread
+typedef struct quietJPGError_s {
+	struct jpeg_error_mgr pub;
+	jmp_buf jmp;
+} quietJPGError_t;
+
+static void R_JPGQuietExit(j_common_ptr cinfo)
+{
+	longjmp(((quietJPGError_t *)cinfo->err)->jmp, 1);
+}
+
+static void R_JPGQuietEmit(j_common_ptr cinfo, int msg_level)
+{
+	if (msg_level < 0) {
+		cinfo->err->num_warnings++;
+	}
+}
+
+qboolean R_JPGPeek( const byte *file, int len, int *width, int *height )
+{
+	struct jpeg_decompress_struct cinfo;
+	quietJPGError_t jerr;
+
+	memset(&cinfo, 0, sizeof(cinfo));
+	cinfo.err = jpeg_std_error(&jerr.pub);
+	jerr.pub.error_exit = R_JPGQuietExit;
+	jerr.pub.emit_message = R_JPGQuietEmit;
+	if (setjmp(jerr.jmp)) {
+		jpeg_destroy_decompress(&cinfo);
+		return qfalse;
+	}
+	jpeg_create_decompress(&cinfo);
+	jpeg_mem_src(&cinfo, (unsigned char *)file, len);
+	(void) jpeg_read_header(&cinfo, TRUE);
+	*width = cinfo.image_width;
+	*height = cinfo.image_height;
+	const qboolean ok = (qboolean)(jerr.pub.num_warnings == 0 && cinfo.image_width >= 1 && cinfo.image_height >= 1
+		&& cinfo.image_width <= 4096 && cinfo.image_height <= 4096);
+	jpeg_destroy_decompress(&cinfo);
+	return ok;
+}
+
+// LoadJPG's decode into a buffer of the peeked size; false on anything LoadJPG would report
+qboolean R_JPGDecodeInto( const byte *file, int len, byte *out, int width, int height )
+{
+	struct jpeg_decompress_struct cinfo;
+	quietJPGError_t jerr;
+	byte *buf;
+
+	memset(&cinfo, 0, sizeof(cinfo));
+	cinfo.err = jpeg_std_error(&jerr.pub);
+	jerr.pub.error_exit = R_JPGQuietExit;
+	jerr.pub.emit_message = R_JPGQuietEmit;
+	if (setjmp(jerr.jmp)) {
+		jpeg_destroy_decompress(&cinfo);
+		return qfalse;
+	}
+	jpeg_create_decompress(&cinfo);
+	jpeg_mem_src(&cinfo, (unsigned char *)file, len);
+	(void) jpeg_read_header(&cinfo, TRUE);
+	cinfo.out_color_space = JCS_RGB;
+	(void) jpeg_start_decompress(&cinfo);
+
+	if ((int)cinfo.output_width != width || (int)cinfo.output_height != height || cinfo.output_components != 3) {
+		jpeg_destroy_decompress(&cinfo);
+		return qfalse;
+	}
+
+	const unsigned int row_stride = cinfo.output_width * cinfo.output_components;
+	while (cinfo.output_scanline < cinfo.output_height) {
+		buf = out + row_stride * cinfo.output_scanline;
+		(void) jpeg_read_scanlines(&cinfo, &buf, 1);
+	}
+
+	unsigned int sindex = (unsigned int)width * height * 3;
+	unsigned int dindex = (unsigned int)width * height * 4;
+	do {
+		out[--dindex] = 255;
+		out[--dindex] = out[--sindex];
+		out[--dindex] = out[--sindex];
+		out[--dindex] = out[--sindex];
+	} while (sindex);
+
+	(void) jpeg_finish_decompress(&cinfo);
+	const qboolean ok = (qboolean)(jerr.pub.num_warnings == 0);
+	jpeg_destroy_decompress(&cinfo);
+	return ok;
+}
 
 static void R_JPGErrorExit(j_common_ptr cinfo)
 {
@@ -88,6 +178,10 @@ void LoadJPG( const char *filename, unsigned char **pic, int *width, int *height
 	* VERY IMPORTANT: use "b" option to fopen() if you are on a machine that
 	* requires it in order to read binary files.
 	*/
+
+	if ( R_PredecodeTake( filename, pic, width, height ) ) {
+		return;
+	}
 
 	int len = ri->FS_ReadFile ( ( char * ) filename, &fbuffer.v);
 	if (!fbuffer.b || len < 0) {

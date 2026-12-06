@@ -1868,6 +1868,19 @@ void CL_BindCGame( void ) {
 
 	memset( &cgi, 0, sizeof( cgi ) );
 
+	// a module with only the legacy api gets loaded twice when the other api is tried first:
+	// once that was seen for this game folder, the legacy api goes first
+	static qboolean	legacyOnly;
+	static char		legacyOnlyGame[MAX_OSPATH];
+
+	if ( legacyOnly && !Q_stricmp( legacyOnlyGame, Cvar_VariableString( "fs_game" ) ) ) {
+		cgvm = VM_CreateLegacy( VM_CGAME, CL_CgameSystemCalls );
+		if ( cgvm ) {
+			return;
+		}
+	}
+	legacyOnly = qfalse;
+
 	cgvm = VM_Create( VM_CGAME );
 	if ( cgvm && !cgvm->isLegacy ) {
 		cgi.Print								= Com_Printf;
@@ -2100,6 +2113,8 @@ void CL_BindCGame( void ) {
 		Cvar_Set("r_cgameStarted", "0");
 		Com_Error( ERR_DROP, "VM_CreateLegacy on cgame failed" );
 	}
+	legacyOnly = qtrue;
+	Q_strncpyz( legacyOnlyGame, Cvar_VariableString( "fs_game" ), sizeof( legacyOnlyGame ) );
 }
 
 void CL_UnbindCGame( void ) {
