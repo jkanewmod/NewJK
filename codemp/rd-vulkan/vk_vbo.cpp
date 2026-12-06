@@ -1993,6 +1993,8 @@ qboolean vk_alloc_vbo( const char *name, const byte *vbo_data, int vbo_size )
 	// utilize existing staging bufferAdd commentMore actions
 #ifdef USE_UPLOAD_QUEUE
 	vk_flush_staging_buffer( qfalse );
+#else
+	vk_flush_upload_batch();	// textures not sent yet sit at the start of the buffer
 #endif
 	uploadDone = 0;
 	while ( uploadDone < vbo_size ) {
