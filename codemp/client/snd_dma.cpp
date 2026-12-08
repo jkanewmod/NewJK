@@ -216,7 +216,7 @@ typedef struct
 	int		chan;
 } loopSound_t;
 
-#define	MAX_LOOP_SOUNDS		32
+#define	MAX_LOOP_SOUNDS		256
 
 int			numLoopSounds;
 loopSound_t	loopSounds[MAX_LOOP_SOUNDS];
@@ -2076,14 +2076,6 @@ void S_AddAmbientLoopingSound( const vec3_t origin, unsigned char volume, sfxHan
 		return;
 	}
 
-#ifdef USE_OPENAL
-	if (s_UseOpenAL)
-	{
-		if (volume == 0)
-			return;
-	}
-#endif
-
 	if ( sfxHandle < 0 || sfxHandle >= s_numSfx ) {
 		Com_Error( ERR_DROP, "S_StartSound: handle %i out of range", sfxHandle );
 	}
@@ -2096,6 +2088,10 @@ void S_AddAmbientLoopingSound( const vec3_t origin, unsigned char volume, sfxHan
 
 	if ( !sfx->iSoundLengthInSamples ) {
 		Com_Error( ERR_DROP, "%s has length 0", sfx->sSoundName );
+	}
+	// out of the set's radius: inaudible, don't take a slot
+	if ( volume == 0 ) {
+		return;
 	}
 	VectorCopy( origin, loopSounds[numLoopSounds].origin );
 	loopSounds[numLoopSounds].doppler = qfalse;
