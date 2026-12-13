@@ -352,6 +352,9 @@ typedef struct clientStatic_s {
 	int			numfavoriteservers;
 	serverInfo_t	favoriteServers[MAX_OTHER_SERVERS];
 
+	int			numrecentservers;
+	serverInfo_t	recentServers[MAX_RECENT_SERVERS];	// newest first
+
 	int pingUpdateSource;		// source currently pinging or updating
 
 	// update server info
@@ -795,6 +798,10 @@ int Key_GetCatcher( void );
 void Key_SetCatcher( int catcher );
 void LAN_LoadCachedServers();
 void LAN_SaveServersToCache();
+void LAN_InitRecentServers( void );
+void LAN_SetRecentServerName( netadr_t adr, const char *name );
+void CL_UpdateJumpList( void );
+void LAN_AddRecentServer( netadr_t adr, const char *name );
 
 
 //

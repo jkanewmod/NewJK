@@ -1784,6 +1784,7 @@ typedef struct qtime_s {
 #define AS_FAVORITES		2
 
 #define AS_MPLAYER			3 // (Obsolete)
+#define AS_RECENTS			4
 
 // cinematic states
 typedef enum {
@@ -1798,6 +1799,7 @@ typedef enum {
 
 #define	MAX_GLOBAL_SERVERS			2048
 #define	MAX_OTHER_SERVERS			128
+#define	MAX_RECENT_SERVERS			32
 #define MAX_PINGREQUESTS			32
 #define MAX_SERVERSTATUSREQUESTS	16
 

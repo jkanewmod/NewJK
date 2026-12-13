@@ -79,6 +79,136 @@ void LAN_SaveServersToCache( ) {
 	FS_FCloseFile(fileOut);
 }
 
+#define RECENTS_FILE "recentservers.txt"
+
+static void LAN_SaveRecentServers( void ) {
+	if ( com_noConfigWrite && com_noConfigWrite->integer )
+		return;
+
+	fileHandle_t f = FS_SV_FOpenFileWrite( RECENTS_FILE );
+	if ( !f )
+		return;
+	for ( int i = 0; i < cls.numrecentservers; i++ ) {
+		const serverInfo_t *server = &cls.recentServers[i];
+		const char *adr = NET_AdrToString( server->adr );
+		const char *line = va( "%s\t%s\n", adr, Q_stricmp( server->hostName, adr ) ? server->hostName : "" );
+		FS_Write( line, strlen( line ), f );
+	}
+	FS_FCloseFile( f );
+	CL_UpdateJumpList();
+}
+
+// drops the control characters a hostname may carry, so it fits on one line of the file
+static void LAN_CleanRecentName( char *out, const char *in, int size ) {
+	int n = 0;
+	for ( ; *in && n < size - 1; in++ ) {
+		if ( (unsigned char)*in >= ' ' && *in != 0x7f )
+			out[n++] = *in;
+	}
+	out[n] = '\0';
+}
+
+static void LAN_LoadRecentServers( void ) {
+	fileHandle_t f;
+	cls.numrecentservers = 0;
+	int len = FS_SV_FOpenFileRead( RECENTS_FILE, &f );
+	if ( !f )
+		return;
+	if ( len <= 0 || len > 16384 ) {
+		FS_FCloseFile( f );
+		return;
+	}
+	char *buf = (char *)Z_Malloc( len + 1, TAG_TEMP_WORKSPACE, qtrue );
+	FS_Read( buf, len, f );
+	FS_FCloseFile( f );
+	buf[len] = '\0';
+
+	char *p = buf;
+	while ( *p && cls.numrecentservers < MAX_RECENT_SERVERS ) {
+		char *eol = strpbrk( p, "\r\n" );
+		if ( eol )
+			*eol = '\0';
+		char *name = strchr( p, '\t' );
+		if ( name )
+			*name++ = '\0';
+		netadr_t adr;
+		if ( *p && NET_StringToAdr( p, &adr ) && adr.type != NA_BAD && adr.type != NA_LOOPBACK ) {
+			int i;
+			for ( i = 0; i < cls.numrecentservers; i++ ) {
+				if ( NET_CompareAdr( cls.recentServers[i].adr, adr ) )
+					break;
+			}
+			if ( i == cls.numrecentservers ) {
+				serverInfo_t *server = &cls.recentServers[cls.numrecentservers++];
+				Com_Memset( server, 0, sizeof( *server ) );
+				server->adr = adr;
+				if ( name && *name )
+					LAN_CleanRecentName( server->hostName, name, sizeof( server->hostName ) );
+				else
+					Q_strncpyz( server->hostName, p, sizeof( server->hostName ) );
+				server->ping = -1;
+				server->visible = qtrue;
+			}
+		}
+		if ( !eol )
+			break;
+		p = eol + 1;
+	}
+	Z_Free( buf );
+}
+
+void LAN_InitRecentServers( void ) {
+	LAN_LoadRecentServers();
+	if ( !com_noConfigWrite || !com_noConfigWrite->integer )
+		CL_UpdateJumpList();
+}
+
+// records a recent server's real name, saving only when it changed
+void LAN_SetRecentServerName( netadr_t adr, const char *name ) {
+	char clean[MAX_NAME_LENGTH];
+	LAN_CleanRecentName( clean, name, sizeof( clean ) );
+	if ( !clean[0] )
+		return;
+	for ( int i = 0; i < cls.numrecentservers; i++ ) {
+		serverInfo_t *server = &cls.recentServers[i];
+		if ( NET_CompareAdr( server->adr, adr ) ) {
+			if ( strcmp( server->hostName, clean ) ) {
+				Q_strncpyz( server->hostName, clean, sizeof( server->hostName ) );
+				LAN_SaveRecentServers();
+			}
+			return;
+		}
+	}
+}
+
+// moves adr to the top of the recents, adding it if new
+void LAN_AddRecentServer( netadr_t adr, const char *name ) {
+	if ( adr.type == NA_LOOPBACK || adr.type == NA_BAD )
+		return;
+
+	serverInfo_t entry;
+	int i;
+	for ( i = 0; i < cls.numrecentservers; i++ ) {
+		if ( NET_CompareAdr( cls.recentServers[i].adr, adr ) )
+			break;
+	}
+	if ( i < cls.numrecentservers ) {
+		entry = cls.recentServers[i];
+	} else {
+		Com_Memset( &entry, 0, sizeof( entry ) );
+		entry.adr = adr;
+		Q_strncpyz( entry.hostName, name, sizeof( entry.hostName ) );
+		entry.ping = -1;
+		entry.visible = qtrue;
+		if ( cls.numrecentservers < MAX_RECENT_SERVERS )
+			cls.numrecentservers++;
+		i = cls.numrecentservers - 1;
+	}
+	memmove( &cls.recentServers[1], &cls.recentServers[0], i * sizeof( serverInfo_t ) );
+	cls.recentServers[0] = entry;
+	LAN_SaveRecentServers();
+}
+
 /*
 ====================
 LAN_ResetPings
@@ -102,6 +232,10 @@ void LAN_ResetPings(int source) {
 		case AS_FAVORITES :
 			servers = &cls.favoriteServers[0];
 			count = MAX_OTHER_SERVERS;
+			break;
+		case AS_RECENTS :
+			servers = &cls.recentServers[0];
+			count = MAX_RECENT_SERVERS;
 			break;
 	}
 	if (servers) {
@@ -207,6 +341,10 @@ void LAN_RemoveServer(int source, const char *addr) {
 			count = &cls.numfavoriteservers;
 			servers = &cls.favoriteServers[0];
 			break;
+		case AS_RECENTS :
+			count = &cls.numrecentservers;
+			servers = &cls.recentServers[0];
+			break;
 	}
 	if (servers) {
 		netadr_t comp;
@@ -221,6 +359,9 @@ void LAN_RemoveServer(int source, const char *addr) {
 				(*count)--;
 				break;
 			}
+		}
+		if (source == AS_RECENTS) {
+			LAN_SaveRecentServers();
 		}
 	}
 }
@@ -242,6 +383,9 @@ int LAN_GetServerCount( int source ) {
 			break;
 		case AS_FAVORITES :
 			return cls.numfavoriteservers;
+			break;
+		case AS_RECENTS :
+			return cls.numrecentservers;
 			break;
 	}
 	return 0;
@@ -273,6 +417,12 @@ void LAN_GetServerAddressString( int source, int n, char *buf, int buflen ) {
 				return;
 			}
 			break;
+		case AS_RECENTS :
+			if (n >= 0 && n < MAX_RECENT_SERVERS) {
+				Q_strncpyz(buf, NET_AdrToString( cls.recentServers[n].adr) , buflen );
+				return;
+			}
+			break;
 	}
 	buf[0] = '\0';
 }
@@ -301,6 +451,11 @@ void LAN_GetServerInfo( int source, int n, char *buf, int buflen ) {
 		case AS_FAVORITES :
 			if (n >= 0 && n < MAX_OTHER_SERVERS) {
 				server = &cls.favoriteServers[n];
+			}
+			break;
+		case AS_RECENTS :
+			if (n >= 0 && n < MAX_RECENT_SERVERS) {
+				server = &cls.recentServers[n];
 			}
 			break;
 	}
@@ -357,6 +512,11 @@ int LAN_GetServerPing( int source, int n ) {
 				server = &cls.favoriteServers[n];
 			}
 			break;
+		case AS_RECENTS :
+			if (n >= 0 && n < MAX_RECENT_SERVERS) {
+				server = &cls.recentServers[n];
+			}
+			break;
 	}
 	if (server) {
 		return server->ping;
@@ -385,6 +545,11 @@ static serverInfo_t *LAN_GetServerPtr( int source, int n ) {
 		case AS_FAVORITES :
 			if (n >= 0 && n < MAX_OTHER_SERVERS) {
 				return &cls.favoriteServers[n];
+			}
+			break;
+		case AS_RECENTS :
+			if (n >= 0 && n < MAX_RECENT_SERVERS) {
+				return &cls.recentServers[n];
 			}
 			break;
 	}
@@ -424,6 +589,11 @@ int LAN_CompareServers( int source, int sortKey, int sortDir, int s1, int s2 ) {
 	server2 = LAN_GetServerPtr(source, s2);
 	if (!server1 || !server2) {
 		return 0;
+	}
+
+	// recents always keep their order, newest first
+	if (source == AS_RECENTS) {
+		return s1 < s2 ? -1 : (s1 > s2 ? 1 : 0);
 	}
 
 	char clean[2][MAX_HOSTNAMELENGTH];
@@ -556,6 +726,10 @@ void LAN_MarkServerVisible(int source, int n, qboolean visible ) {
 			case AS_FAVORITES :
 				server = &cls.favoriteServers[0];
 				break;
+			case AS_RECENTS :
+				server = &cls.recentServers[0];
+				count = MAX_RECENT_SERVERS;
+				break;
 		}
 		if (server) {
 			for (n = 0; n < count; n++) {
@@ -579,6 +753,11 @@ void LAN_MarkServerVisible(int source, int n, qboolean visible ) {
 			case AS_FAVORITES :
 				if (n >= 0 && n < MAX_OTHER_SERVERS) {
 					cls.favoriteServers[n].visible = visible;
+				}
+				break;
+			case AS_RECENTS :
+				if (n >= 0 && n < MAX_RECENT_SERVERS) {
+					cls.recentServers[n].visible = visible;
 				}
 				break;
 		}
@@ -607,6 +786,11 @@ int LAN_ServerIsVisible(int source, int n ) {
 		case AS_FAVORITES :
 			if (n >= 0 && n < MAX_OTHER_SERVERS) {
 				return cls.favoriteServers[n].visible;
+			}
+			break;
+		case AS_RECENTS :
+			if (n >= 0 && n < MAX_RECENT_SERVERS) {
+				return cls.recentServers[n].visible;
 			}
 			break;
 	}

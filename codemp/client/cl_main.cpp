@@ -2043,6 +2043,7 @@ void CL_ConnectionlessPacket( netadr_t from, msg_t *msg ) {
 		Netchan_Setup (NS_CLIENT, &clc.netchan, from, Cvar_VariableValue( "net_qport" ) );
 		cls.state = CA_CONNECTED;
 		clc.lastPacketSentTime = -9999;		// send first packet immediately
+		LAN_AddRecentServer( from, cls.servername );
 		return;
 	}
 
@@ -3275,6 +3276,8 @@ void CL_Init( void ) {
 	CL_GenerateQKey();
 	CL_UpdateGUID( NULL, 0 );
 
+	LAN_InitRecentServers();
+
 //	Com_Printf( "----- Client Initialization Complete -----\n" );
 }
 
@@ -3410,6 +3413,19 @@ static void CL_SetServerInfoByAddress(netadr_t from, const char *info, int ping)
 	for (i = 0; i < MAX_OTHER_SERVERS; i++) {
 		if (NET_CompareAdr(from, cls.favoriteServers[i].adr)) {
 			CL_SetServerInfo(&cls.favoriteServers[i], info, ping);
+		}
+	}
+
+	for (i = 0; i < cls.numrecentservers; i++) {
+		if (NET_CompareAdr(from, cls.recentServers[i].adr)) {
+			char name[MAX_NAME_LENGTH];
+			Q_strncpyz(name, cls.recentServers[i].hostName, sizeof(name));
+			CL_SetServerInfo(&cls.recentServers[i], info, ping);
+			if (info) {
+				Q_strncpyz(cls.recentServers[i].hostName, name, sizeof(cls.recentServers[i].hostName));
+				LAN_SetRecentServerName(from, Info_ValueForKey(info, "hostname"));
+			}
+			break;
 		}
 	}
 }
@@ -3840,7 +3856,8 @@ void CL_GetPing( int n, char *buf, int buflen, int *pingtime )
 		}
 	}
 
-	CL_SetServerInfoByAddress(cl_pinglist[n].adr, cl_pinglist[n].info, cl_pinglist[n].time);
+	// no reply yet: the slot's info belongs to whatever server used it before
+	CL_SetServerInfoByAddress(cl_pinglist[n].adr, cl_pinglist[n].time ? cl_pinglist[n].info : NULL, cl_pinglist[n].time);
 
 	*pingtime = time;
 }
@@ -4002,7 +4019,7 @@ qboolean CL_UpdateVisiblePings_f(int source) {
 	int			max;
 	qboolean status = qfalse;
 
-	if (source < 0 || source > AS_FAVORITES) {
+	if (source < 0 || source > AS_RECENTS || source == AS_MPLAYER) {
 		return qfalse;
 	}
 
@@ -4024,6 +4041,10 @@ qboolean CL_UpdateVisiblePings_f(int source) {
 			case AS_FAVORITES :
 				server = &cls.favoriteServers[0];
 				max = cls.numfavoriteservers;
+			break;
+			case AS_RECENTS :
+				server = &cls.recentServers[0];
+				max = cls.numrecentservers;
 			break;
 			default:
 				return qfalse;

@@ -360,6 +360,10 @@ if(BuildMPEngine)
 	set(MPEngineFiles ${MPEngineAndDedFiles})
 	set(MPEngineDefines ${MPSharedDefines})
 
+	if(WIN32)
+		set(MPEngineLibraries ${MPEngineLibraries} "ole32" "shell32" "uuid")
+	endif(WIN32)
+
 	#    Dependencies
 
 	if (NOT WIN32)
@@ -459,6 +463,7 @@ endif(WIN32)
 		"${MPDir}/client/cl_consoleselect.cpp"
 		"${MPDir}/client/cl_discordrpc.cpp"
 		"${MPDir}/client/cl_input.cpp"
+		"${MPDir}/client/cl_jumplist.cpp"
 		"${MPDir}/client/cl_keys.cpp"
 		"${MPDir}/client/cl_lan.cpp"
 		"${MPDir}/client/cl_lan.h"
