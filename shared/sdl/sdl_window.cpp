@@ -1306,7 +1306,7 @@ void WIN_VK_destroyWindow(void)
 	return;
 }
 
-qboolean WIN_VK_ProbeSupport(void)
+int WIN_VK_ProbeSupport(unsigned int *gpuFingerprint)
 {
 	// Headless check: try to create a throwaway VkInstance and see at least one physical
 	// device, without ever creating a window or surface. Kept to instance/device enumeration
@@ -1314,7 +1314,10 @@ qboolean WIN_VK_ProbeSupport(void)
 	// swapchain teardown, not bare instance creation, so a window/surface is never touched
 	// here. Every step is failure-checked and this never calls Com_Error -- a probe must
 	// never be fatal, that's the entire point of it existing.
-	qboolean supported = qfalse;
+	int result = VK_PROBE_NONE;
+	unsigned int fingerprint = 2166136261u;
+
+	*gpuFingerprint = 0;
 
 	// SDL_Vulkan_LoadLibrary() requires SDL_INIT_VIDEO, which otherwise doesn't happen until
 	// a window is actually created (GLimp_StartDriverAndSetMode, later, during real renderer
@@ -1322,10 +1325,10 @@ qboolean WIN_VK_ProbeSupport(void)
 	// than tearing it back down afterward -- whichever renderer actually loads next (Vulkan or
 	// the fallback) needs it a moment later anyway, so this is strictly earlier, not extra.
 	if ( !SDL_WasInit( SDL_INIT_VIDEO ) && SDL_InitSubSystem( SDL_INIT_VIDEO ) != 0 )
-		return qfalse;
+		return VK_PROBE_NONE;
 
 	if ( SDL_Vulkan_LoadLibrary( NULL ) != 0 )
-		return qfalse;
+		return VK_PROBE_NONE;
 
 	PFN_vkGetInstanceProcAddr getInstanceProcAddr = (PFN_vkGetInstanceProcAddr)SDL_Vulkan_GetVkGetInstanceProcAddr();
 	PFN_vkCreateInstance createInstance = getInstanceProcAddr ?
@@ -1349,11 +1352,43 @@ qboolean WIN_VK_ProbeSupport(void)
 			PFN_vkDestroyInstance destroyInstance =
 				(PFN_vkDestroyInstance)getInstanceProcAddr( instance, "vkDestroyInstance" );
 
+			PFN_vkGetPhysicalDeviceProperties getProperties =
+				(PFN_vkGetPhysicalDeviceProperties)getInstanceProcAddr( instance, "vkGetPhysicalDeviceProperties" );
+
 			if ( enumeratePhysicalDevices )
 			{
-				uint32_t deviceCount = 0;
-				if ( enumeratePhysicalDevices( instance, &deviceCount, NULL ) == VK_SUCCESS && deviceCount > 0 )
-					supported = qtrue;
+				VkPhysicalDevice devices[16];
+				uint32_t deviceCount = ARRAY_LEN( devices );
+				VkResult res = enumeratePhysicalDevices( instance, &deviceCount, devices );
+
+				if ( ( res == VK_SUCCESS || res == VK_INCOMPLETE ) && deviceCount > 0 )
+				{
+					// a CPU device (Mesa's lavapipe) draws in software; only hardware counts as a GPU
+					uint32_t ids[ARRAY_LEN( devices )][3];
+					uint32_t numIds = 0;
+
+					result = VK_PROBE_CPU;
+					for ( uint32_t i = 0; i < deviceCount && getProperties; i++ )
+					{
+						VkPhysicalDeviceProperties props;
+						getProperties( devices[i], &props );
+						if ( props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU )
+							continue;
+						result = VK_PROBE_GPU;
+						ids[numIds][0] = props.vendorID;
+						ids[numIds][1] = props.deviceID;
+						ids[numIds][2] = props.driverVersion;
+						numIds++;
+					}
+
+					// sorted, so the same devices hash the same in whatever order the loader lists them
+					qsort( ids, numIds, sizeof( ids[0] ), []( const void *a, const void *b ) {
+						return memcmp( a, b, sizeof( uint32_t[3] ) );
+					} );
+					const unsigned char *bytes = (const unsigned char *)ids;
+					for ( size_t j = 0; j < numIds * sizeof( ids[0] ); j++ )
+						fingerprint = ( fingerprint ^ bytes[j] ) * 16777619u;
+				}
 			}
 
 			if ( destroyInstance )
@@ -1363,7 +1398,9 @@ qboolean WIN_VK_ProbeSupport(void)
 
 	SDL_Vulkan_UnloadLibrary();
 
-	return supported;
+	if ( result == VK_PROBE_GPU )
+		*gpuFingerprint = fingerprint ? fingerprint : 1;
+	return result;
 }
 
 void CL_SetWindowTitle(const char *s) {

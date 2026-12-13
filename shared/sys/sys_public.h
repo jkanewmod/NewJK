@@ -251,10 +251,13 @@ qboolean	WIN_VK_createSurfaceImpl(VkInstance instance, VkSurfaceKHR *surface);
 void		WIN_VK_destroyWindow(void);
 qboolean	WIN_VK_IsMinimized(void);
 
-// Headless pre-flight check: can this system create a Vulkan instance and enumerate
-// at least one physical device? Never creates a window/surface. Safe to call before
-// deciding whether to load the Vulkan renderer at all.
-qboolean	WIN_VK_ProbeSupport(void);
+// Headless pre-flight check: can this system create a Vulkan instance, and are its devices
+// hardware or only a CPU (software) one? Never creates a window/surface. *gpuFingerprint
+// identifies the hardware devices and their drivers (0 without one).
+#define VK_PROBE_NONE	0
+#define VK_PROBE_CPU	1
+#define VK_PROBE_GPU	2
+int			WIN_VK_ProbeSupport(unsigned int *gpuFingerprint);
 
 // asks the desktop for attention until the window is focused; no-op for a hidden window
 void		WIN_FlashWindow(void);

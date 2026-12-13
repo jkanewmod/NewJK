@@ -469,6 +469,22 @@ qboolean Com_CommandLineHasSet( const char *name ) {
 	return set;
 }
 
+// true when the command line sets the cvar at all, to any value, with any set command or by name
+qboolean Com_CommandLineNames( const char *name ) {
+	for ( int i = 0 ; i < com_numConsoleLines ; i++ ) {
+		Cmd_TokenizeString( com_consoleLines[i] );
+		const char *cmd = Cmd_Argv( 0 );
+		if ( !Q_stricmp( cmd, name ) ) {
+			return qtrue;
+		}
+		if ( ( !Q_stricmp( cmd, "set" ) || !Q_stricmp( cmd, "seta" ) || !Q_stricmp( cmd, "sets" ) || !Q_stricmp( cmd, "setu" ) )
+			&& !Q_stricmp( Cmd_Argv( 1 ), name ) ) {
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
 
 /*
 ===============

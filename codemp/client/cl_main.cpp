@@ -1119,9 +1119,12 @@ Guards the one failure the user cannot talk their way out of: video settings are
 only take effect on startup, and if applying them kills the graphics device the game never reaches
 a console to change them back from.
 
-The marker is set to '1' before the renderer is first brought up and back to '0' once the client has
-rendered for a while, or on a clean quit after it has drawn. Finding '1' at startup means the previous
-launch never got that far, so we ask the renderer to fall back to safe values.
+The marker is armed before the renderer is first brought up, set to '1' once the renderer has created
+its device, and back to '0' once the client has rendered for a while, or on a clean quit after it has
+drawn. Finding it armed at startup means the previous launch never got that far, so we ask the renderer
+to fall back to safe values. The armed value says what was starting: 'V' rd-vulkan, 'W' rd-vulkan again
+with safe values after a 'V' death, 'S' rd-vanilla chosen because Vulkan only runs in software, '1'
+anything else. A 'W' death moves the player to rd-vanilla; an 'S' death moves them back to Vulkan.
 
 It sits beside the game folders, not in one: the game folder changes on connect, and a marker cleared
 in another folder than it was armed in stays armed.
@@ -1157,25 +1160,79 @@ static void CL_WriteVideoStartupMarker( char value ) {
 	FS_FCloseFile( f );
 }
 
-// Called once, before the renderer is first loaded. Must run before the renderer registers its
-// cvars, so that r_safeVideoStartup is already set when it does.
-void CL_ArmVideoStartupMarker( void ) {
+// the GPU fingerprint of the last Vulkan two-strike fallback or retry; "0" when there is nothing to retry
+#define VULKAN_FAILED_FILE "vulkanfailed.dat"
+
+static unsigned int CL_VulkanGPU( void );
+static cvar_t *cl_haveCheckedRenderer;
+
+static void CL_WriteVulkanFailed( unsigned int fingerprint ) {
+	fileHandle_t f;
+	char buf[16];
+
+	if ( com_noConfigWrite && com_noConfigWrite->integer )
+		return;
+	if ( !( f = FS_SV_FOpenFileWrite( VULKAN_FAILED_FILE ) ) )
+		return;
+	Com_sprintf( buf, sizeof( buf ), "%x", fingerprint );
+	FS_Write( buf, strlen( buf ), f );
+	FS_FCloseFile( f );
+}
+
+static unsigned int CL_ReadVulkanFailed( void ) {
+	fileHandle_t f = 0;
+	char buf[16] = { 0 };
+
+	if ( FS_SV_FOpenFileRead( VULKAN_FAILED_FILE, &f ) > 0 && f )
+		FS_Read( buf, sizeof( buf ) - 1, f );
+	if ( f )
+		FS_FCloseFile( f );
+	return (unsigned int)strtoul( buf, NULL, 16 );
+}
+
+static int cl_videoMarkerPrev = -1;
+static qboolean cl_videoRendererReady = qfalse;
+
+// what the previous launch left in the marker, read once
+static int CL_PrevVideoStartupMarker( void ) {
 	fileHandle_t	f = 0;
 	char			value = '0';
+
+	if ( cl_videoMarkerPrev < 0 ) {
+		if ( FS_SV_FOpenFileRead( VIDEO_STARTUP_MARKER, &f ) > 0 && f ) {
+			FS_Read( &value, 1, f );
+		}
+		if ( f ) {
+			FS_FCloseFile( f );
+		}
+		cl_videoMarkerPrev = ( value == '1' || value == 'V' || value == 'W' || value == 'S' ) ? value : '0';
+	}
+	return cl_videoMarkerPrev;
+}
+
+/*
+	Called once, before the renderer is first loaded and after cl_renderer is final. Must run before the
+	renderer registers its cvars, so that r_safeVideoStartup is already set when it does.
+	A cl_renderer given on the command line is never switched.
+*/
+static void CL_ArmVideoStartupMarker( void ) {
+	const int		prev = CL_PrevVideoStartupMarker();
+	const qboolean	cmdline = Com_CommandLineNames( "cl_renderer" );
+	char			value;
 
 	if ( cl_videoMarkerArmed )
 		return;
 
 	cl_videoMarkerArmed = qtrue;
 
-	if ( FS_SV_FOpenFileRead( VIDEO_STARTUP_MARKER, &f ) > 0 && f ) {
-		FS_Read( &value, 1, f );
-	}
-	if ( f ) {
-		FS_FCloseFile( f );
+	if ( prev == 'W' && !cmdline && !strcmp( CL_RendererLibrary(), VULKAN_RENDER_LIBRARY ) ) {
+		Com_Printf( S_COLOR_YELLOW "\nVulkan failed to start twice in a row, even with safe values. "
+			"Using \"%s\" instead\n(cl_renderer 1, then vid_restart, to try Vulkan again).\n\n", DEFAULT_RENDER_LIBRARY );
+		Cvar_Set( "cl_renderer", "0" );
+		CL_WriteVulkanFailed( CL_VulkanGPU() );
 	}
 
-	if ( value == '1' ) {
+	if ( prev != '0' ) {
 		Com_Printf( S_COLOR_YELLOW "\nThe previous startup never finished drawing - the video "
 			"settings most likely stopped the\ngraphics device from starting. Falling back to "
 			"safe values for this launch.\n\n" );
@@ -1184,6 +1241,21 @@ void CL_ArmVideoStartupMarker( void ) {
 		Cvar_Set( "r_safeVideoStartup", "1" );
 	}
 
+	if ( !strcmp( CL_RendererLibrary(), VULKAN_RENDER_LIBRARY ) )
+		value = ( prev == 'V' || prev == 'W' ) ? 'W' : 'V';
+	else if ( !cmdline && cl_haveCheckedRenderer && cl_haveCheckedRenderer->integer == 2 && !strcmp( CL_RendererLibrary(), DEFAULT_RENDER_LIBRARY ) )
+		value = 'S';
+	else
+		value = '1';
+	CL_WriteVideoStartupMarker( value );
+}
+
+// the renderer created its device: a death from here on brings safe values, never a renderer switch
+static void CL_VideoRendererReady( void ) {
+	if ( !cl_videoMarkerArmed || cl_videoMarkerCleared || cl_videoRendererReady )
+		return;
+
+	cl_videoRendererReady = qtrue;
 	CL_WriteVideoStartupMarker( '1' );
 }
 
@@ -2258,6 +2330,7 @@ CL_Frame
 static unsigned int frameCount;
 static float avgFrametime=0.0;
 extern void SE_CheckForLanguageUpdates(void);
+
 void CL_Frame ( int msec ) {
 	qboolean takeVideoFrame = qfalse;
 
@@ -2496,6 +2569,7 @@ CL_InitRenderer
 void CL_InitRenderer( void ) {
 	// this sets up the renderer and calls R_Init
 	re->BeginRegistration( &cls.glconfig );
+	CL_VideoRendererReady();
 	if ( re->ext.ImageHints ) {
 		char list[MAX_QPATH] = "menu";
 		if ( cls.state > CA_CONNECTED && cls.state != CA_CINEMATIC ) {
@@ -2686,13 +2760,59 @@ static void CL_SetRealResolution( int width, int height ) {
 }
 
 static int cl_vulkanSupported = -1;
+static unsigned int cl_vulkanGPU;
+static char cl_rendererLoaded[MAX_QPATH];
 
 // probed once per process, at the first renderer init
-qboolean CL_VulkanSupported( void ) {
+static void CL_ProbeVulkan( void ) {
 	if ( cl_vulkanSupported < 0 ) {
-		cl_vulkanSupported = WIN_VK_ProbeSupport() ? 1 : 0;
+		cl_vulkanSupported = WIN_VK_ProbeSupport( &cl_vulkanGPU );
 	}
-	return (qboolean)cl_vulkanSupported;
+}
+
+// any Vulkan device, software ones included
+qboolean CL_VulkanSupported( void ) {
+	CL_ProbeVulkan();
+	return (qboolean)( cl_vulkanSupported != VK_PROBE_NONE );
+}
+
+// fingerprint of the hardware Vulkan devices and their drivers, 0 without one
+static unsigned int CL_VulkanGPU( void ) {
+	CL_ProbeVulkan();
+	return cl_vulkanGPU;
+}
+
+/*
+	The renderer belongs to the machine, not to a game folder: switching folder re-runs that folder's
+	jampconfig.cfg (FS_Restart) between cl_rendererPin and cl_rendererRestore, so whatever it says about
+	cl_renderer and the flag is undone. A pending (latched) choice is kept. A vid_restart inside that
+	config applies the saved values first and saves what it decided.
+*/
+static qboolean cl_rendererPinned;
+static char cl_rendererPin[MAX_CVAR_VALUE_STRING];
+static char cl_rendererCheckedPin[MAX_CVAR_VALUE_STRING];
+
+static void CL_SaveRendererPin( void ) {
+	Q_strncpyz( cl_rendererPin, cl_renderer->latchedString ? cl_renderer->latchedString : cl_renderer->string, sizeof( cl_rendererPin ) );
+	Q_strncpyz( cl_rendererCheckedPin, cl_haveCheckedRenderer->string, sizeof( cl_rendererCheckedPin ) );
+	cl_rendererPinned = qtrue;
+}
+
+static void CL_RendererPin_f( void ) {
+	if ( cl_renderer && cl_haveCheckedRenderer )
+		CL_SaveRendererPin();
+}
+
+static void CL_ApplyRendererPin( void ) {
+	if ( !cl_rendererPinned )
+		return;
+	Cvar_User_Set( "cl_renderer", cl_rendererPin );
+	Cvar_Set( CL_RENDERER_CHECKED_CVAR, cl_rendererCheckedPin );
+}
+
+static void CL_RendererRestore_f( void ) {
+	CL_ApplyRendererPin();
+	cl_rendererPinned = qfalse;
 }
 
 void CL_InitRef( void ) {
@@ -2703,16 +2823,14 @@ void CL_InitRef( void ) {
 
 	Com_Printf( "----- Initializing Renderer ----\n" );
 
-	// Self-guarding, so this only does anything on the first renderer load of the process. Must
-	// precede the load, so r_safeVideoStartup is already set when the renderer registers its cvars.
-	CL_ArmVideoStartupMarker();
+	CL_ApplyRendererPin();
 
 	// Reset so a stale value from a previously loaded renderer (e.g. rd-vulkan with
 	// r_renderScale active) can't leak into one that never calls CL_SetRealResolution
 	// (e.g. rd-vanilla/rd-rend2, which don't decouple real vs. internal resolution).
 	cls.realVidWidth = cls.realVidHeight = 0;
 
-	cl_renderer = Cvar_Get( "cl_renderer", DEFAULT_RENDERER, CVAR_ARCHIVE|CVAR_LATCH|CVAR_PROTECTED, "Renderer: 0 vanilla (OpenGL), 1 Vulkan, 2 rend2" );
+	cl_renderer = Cvar_Get( "cl_renderer", DEFAULT_RENDERER, CVAR_ARCHIVE|CVAR_LATCH|CVAR_PROTECTED|CVAR_NORESTART, "Renderer: 0 vanilla (OpenGL), 1 Vulkan, 2 rend2" );
 
 	// Resolve names and library names (older configs) to the number and write it back.
 	// Cvar_Set forces the write immediately (bypassing CVAR_LATCH), so cl_renderer
@@ -2727,6 +2845,56 @@ void CL_InitRef( void ) {
 			Cvar_Set( "cl_renderer", CL_RendererValue( canonical ) );
 	}
 
+	/*
+		At startup, a player with a hardware Vulkan device is moved to rd-vulkan once, whatever cl_renderer
+		says (an old config from another client carries rd-vanilla). From then on their choice stands
+		(flag 1). Without one the flag stays below 1, so the move happens once a GPU driver provides Vulkan.
+		Software Vulkan alone (lavapipe) is too slow to be a default: such a player goes to rd-vanilla with
+		flag 2, unless rd-vanilla then fails to start. A cl_renderer given on the command line always wins.
+		Vulkan that failed twice on a GPU is not tried again on it; after a driver change it is, once.
+	*/
+	if ( !cl_haveCheckedRenderer ) {
+		cl_haveCheckedRenderer = Cvar_Get( CL_RENDERER_CHECKED_CVAR, "0", CVAR_ARCHIVE|CVAR_PROTECTED|CVAR_NORESTART,
+			"Internal: 1 renderer settled (moved to hardware Vulkan, or chosen by the player), 2 software Vulkan only" );
+		if ( !Com_CommandLineNames( "cl_renderer" ) ) {
+			const unsigned int	gpu = CL_VulkanGPU();
+			const unsigned int	failedGPU = CL_ReadVulkanFailed();
+			const int			checked = cl_haveCheckedRenderer->integer;
+			const qboolean		vulkan = (qboolean)!strcmp( CL_RendererLibrary(), VULKAN_RENDER_LIBRARY );
+
+			if ( failedGPU && checked == 1 && cl_renderer->integer != 0 ) {
+				CL_WriteVulkanFailed( 0 );	// the player went back to a renderer since the fallback
+			}
+
+			if ( CL_PrevVideoStartupMarker() == 'S' && CL_VulkanSupported() ) {
+				Com_Printf( S_COLOR_YELLOW "\"%s\" failed to start, using Vulkan in software\n", DEFAULT_RENDER_LIBRARY );
+				Cvar_Set( "cl_renderer", "1" );
+				Cvar_Set( CL_RENDERER_CHECKED_CVAR, "1" );
+			} else if ( checked != 1 ) {
+				if ( gpu && gpu != failedGPU ) {
+					Cvar_Set( "cl_renderer", "1" );
+					Cvar_Set( CL_RENDERER_CHECKED_CVAR, "1" );
+				} else if ( gpu ) {
+					if ( vulkan ) {
+						Cvar_Set( "cl_renderer", "0" );	// Vulkan already failed twice on this GPU and driver
+					}
+				} else if ( checked == 0 && vulkan && CL_VulkanSupported() ) {
+					Com_Printf( S_COLOR_YELLOW "Vulkan only runs in software on this system, using \"%s\"\n", DEFAULT_RENDER_LIBRARY );
+					Cvar_Set( "cl_renderer", "0" );
+					Cvar_Set( CL_RENDERER_CHECKED_CVAR, "2" );
+				} else if ( checked == 2 && cl_renderer->integer != 0 ) {
+					Cvar_Set( CL_RENDERER_CHECKED_CVAR, "1" );	// the player picked a renderer
+				}
+			} else if ( failedGPU && cl_renderer->integer == 0 && gpu && gpu != failedGPU ) {
+				Com_Printf( S_COLOR_YELLOW "The graphics driver changed since Vulkan failed to start, trying Vulkan again\n" );
+				Cvar_Set( "cl_renderer", "1" );
+				CL_WriteVulkanFailed( gpu );	// one try per driver: if this start dies too, it stays on rd-vanilla
+			}
+		}
+	} else if ( cl_haveCheckedRenderer->integer != 1 && cl_rendererLoaded[0] && strcmp( CL_RendererLibrary(), cl_rendererLoaded ) ) {
+		Cvar_Set( CL_RENDERER_CHECKED_CVAR, "1" );	// the player switched renderer: their choice from now on
+	}
+
 	// rd-vulkan's own init doesn't fail cleanly on old/unsupported hardware (a failed
 	// vkCreateInstance is logged and ignored rather than checked, so execution carries on
 	// with an invalid VkInstance -- see vk_create_instance() in vk_instance.cpp). Catch that
@@ -2736,13 +2904,19 @@ void CL_InitRef( void ) {
 	if ( !CL_VulkanSupported() && !strcmp( CL_RendererLibrary(), VULKAN_RENDER_LIBRARY ) ) {
 		Com_Printf( S_COLOR_YELLOW "Vulkan is not supported on this system, falling back to \"%s\"\n", DEFAULT_RENDER_LIBRARY );
 		Cvar_Set( "cl_renderer", "0" );
+		Cvar_Set( CL_RENDERER_CHECKED_CVAR, "0" );	// not the player's choice: check again next launch
 	}
+
+	// Self-guarding, so this only does anything on the first renderer load of the process
+	CL_ArmVideoStartupMarker();
 
 	Com_sprintf( dllName, sizeof( dllName ), "%s_" ARCH_STRING DLL_EXT, CL_RendererLibrary() );
 
 	if( !(rendererLib = Sys_LoadDll( dllName, qfalse )) && strcmp( CL_RendererLibrary(), DEFAULT_RENDER_LIBRARY ) )
 	{
 		Com_Printf( "failed: trying to load fallback renderer\n" );
+		if ( !strcmp( CL_RendererLibrary(), VULKAN_RENDER_LIBRARY ) )
+			Cvar_Set( CL_RENDERER_CHECKED_CVAR, "0" );
 		Cvar_Set( "cl_renderer", "0" );
 
 		Com_sprintf( dllName, sizeof( dllName ), DEFAULT_RENDER_LIBRARY "_" ARCH_STRING DLL_EXT );
@@ -2752,6 +2926,9 @@ void CL_InitRef( void ) {
 	if ( !rendererLib ) {
 		Com_Error( ERR_FATAL, "Failed to load renderer\n" );
 	}
+	Q_strncpyz( cl_rendererLoaded, CL_RendererLibrary(), sizeof( cl_rendererLoaded ) );
+	if ( cl_rendererPinned )
+		CL_SaveRendererPin();
 
 	memset( &ri, 0, sizeof( ri ) );
 
@@ -3246,6 +3423,8 @@ void CL_Init( void ) {
 	Cmd_AddCommand ("clientinfo", CL_Clientinfo_f, "Prints the userinfo variables" );
 	Cmd_AddCommand ("snd_restart", CL_Snd_Restart_f, "Restart sound" );
 	Cmd_AddCommand ("vid_restart", CL_Vid_Restart_f, "Restart the renderer - or change the resolution" );
+	Cmd_AddCommand ("cl_rendererPin", CL_RendererPin_f, NULL );
+	Cmd_AddCommand ("cl_rendererRestore", CL_RendererRestore_f, NULL );
 	Cmd_AddCommand ("disconnect", CL_Disconnect_f, "Disconnect from current server" );
 	Cmd_AddCommand ("cinematic", CL_PlayCinematic_f, "Play a cinematic video" );
 	Cmd_AddCommand ("connect", CL_Connect_f, "Connect to a server" );

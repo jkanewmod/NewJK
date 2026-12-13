@@ -597,6 +597,7 @@ int      CL_CaptureAudioControl( int op, int value );
 qboolean CL_VulkanSupported( void );
 const char *CL_NormalizeRendererName( const char *value );
 const char *CL_RendererLibrary( void );
+#define CL_RENDERER_CHECKED_CVAR "cl_haveCheckedRenderer"
 qboolean CL_RequestRenderer( const char *name );
 int  CL_DemoApiCommands( demoApiCmdCursor_t *c );
 void CL_DemoApiSetTimeFraction( float g2Frac, float fxFrac );

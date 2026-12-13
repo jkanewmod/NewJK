@@ -778,6 +778,7 @@ int			Com_FilterPath(char *filter, char *name, int casesensitive);
 int			Com_RealTime(qtime_t *qtime);
 qboolean	Com_SafeMode( void );
 qboolean	Com_CommandLineHasSet( const char *name );
+qboolean	Com_CommandLineNames( const char *name );
 void		Com_RunAndTimeServerPacket(netadr_t *evFrom, msg_t *buf);
 
 void		Com_StartupVariable( const char *match );
@@ -961,6 +962,7 @@ void CL_PacketEvent( netadr_t from, msg_t *msg );
 void CL_ConsolePrint( const char *text );
 
 void CL_MapLoading( void );
+
 // do a screen update before starting to load a map
 // when the server is going to load a new map, the entire hunk
 // will be cleared, so the client must shutdown cgame, ui, and

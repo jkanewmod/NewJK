@@ -5079,7 +5079,11 @@ void FS_Restart( int checksumFeed ) {
 	if ( Q_stricmp(fs_gamedirvar->string, lastValidGame) ) {
 		// skip the jampconfig.cfg if "safe" is on the command line
 		if ( !Com_SafeMode() ) {
+#ifndef DEDICATED
+			Cbuf_AddText ("cl_rendererPin\nset com_cfgVersion 0\nexec " Q3CONFIG_CFG "\ncl_rendererRestore\n");
+#else
 			Cbuf_AddText ("set com_cfgVersion 0\nexec " Q3CONFIG_CFG "\n");
+#endif
 		}
 	}
 

@@ -981,6 +981,17 @@ __initStart:
 		}
 	}
 
+	// no discrete GPU: take the first other hardware device before a software (CPU) one
+	if (device_index == -1) {
+		for (i = 0; i < device_count; i++) {
+			qvkGetPhysicalDeviceProperties(physical_devices[i], &props);
+			if (props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU) {
+				device_index = i;
+				break;
+			}
+		}
+	}
+
 
 	vk.physical_device = VK_NULL_HANDLE;
 	for (i = 0; i < device_count; i++, device_index++) {
