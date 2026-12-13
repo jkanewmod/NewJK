@@ -630,6 +630,8 @@ IBO_t *R_CreateIBO( const char *name, const byte *vbo_data, int vbo_size )
 	return ibo;
 }
 
+#define VBO_TAIL_PAD 256	// at least one vertex stride
+
 VBO_t *R_CreateVBO( const char *name, const byte *vbo_data, int vbo_size )
 {
 	VkMemoryRequirements vb_mem_reqs;
@@ -662,13 +664,17 @@ VBO_t *R_CreateVBO( const char *name, const byte *vbo_data, int vbo_size )
 	desc.queueFamilyIndexCount = 0;
 	desc.pQueueFamilyIndices = NULL;
 
+	/* model buffers interleave all attributes and bind each one at its own offset; AMD sizes every
+	   binding in whole strides from that offset, so without a tail the last vertex reads as zero */
+	const int alloc_size = vbo_size + VBO_TAIL_PAD;
+
 	// device-local buffer
-	desc.size = vbo_size;
+	desc.size = alloc_size;
 	desc.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
 	VK_CREATE_BUFFER(vk.device, &desc, &tr.vbos[tr.numVBOs]->buffer, "vbo device local");
 
 	// staging buffer
-	desc.size = vbo_size;
+	desc.size = alloc_size;
 	desc.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
 	VK_CREATE_BUFFER(vk.device, &desc, &staging_vertex_buffer, "vbo staging vertex");
 
@@ -701,12 +707,13 @@ VBO_t *R_CreateVBO( const char *name, const byte *vbo_data, int vbo_size )
 
 	VK_CHECK(qvkMapMemory(vk.device, staging_buffer_memory, 0, VK_WHOLE_SIZE, 0, &data));
 	memcpy((byte*)data + vertex_buffer_offset, vbo_data, vbo_size);
+	memset((byte*)data + vertex_buffer_offset + vbo_size, 0, VBO_TAIL_PAD);
 	qvkUnmapMemory(vk.device, staging_buffer_memory);
 
 	command_buffer = vk_begin_command_buffer();
 	copyRegion[0].srcOffset = 0;
 	copyRegion[0].dstOffset = 0;
-	copyRegion[0].size = vbo_size;
+	copyRegion[0].size = alloc_size;
 	qvkCmdCopyBuffer( command_buffer, staging_vertex_buffer, tr.vbos[tr.numVBOs]->buffer, 1, &copyRegion[0] );
 	vk_end_command_buffer( command_buffer, __func__ );
 
