@@ -434,6 +434,9 @@ static void Cmd_Exec_f( void ) {
 
 	Q_strncpyz( filename, Cmd_Argv(1), sizeof( filename ) );
 	COM_DefaultExtension( filename, sizeof( filename ), ".cfg" );
+	if ( !Q_stricmp( filename, Q3CONFIG_CFG ) ) {
+		Com_SaveConfigNow();	// a save still waiting would undo what this loads
+	}
 	FS_ReadFile( filename, &f.v);
 	if (!f.c) {
 		Com_Printf ("couldn't exec %s\n", filename);

@@ -6,6 +6,7 @@
 #include "cgame/cg_demoscan.h"
 #include "cl_demoraw.h"
 #include "cl_demopack.h"
+#include "qcommon/fs_async.h"
 
 #include <SDL_thread.h>
 #include <SDL_mutex.h>
@@ -1657,6 +1658,9 @@ int CL_DemoScan_Submit( const char *demoPath, const demoScanRequest_t *req ) {
 	if ( !dsReady || !demoPath || !req || !DS_ResolvePath( demoPath, osPath, sizeof( osPath ) ) ) {
 		return 0;
 	}
+	// a stopped recording may still have its end queued for the writer thread
+	FSA_WaitName( demoPath );
+	FSA_WaitOSPath( osPath );
 
 	job = (dsJob_t *)calloc( 1, sizeof( *job ) );
 	n = strlen( osPath ) + 1;

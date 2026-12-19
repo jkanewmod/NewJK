@@ -341,7 +341,7 @@ void CL_Record_f( void ) {
 	// open the demo file
 
 	Com_Printf ("*Recording to %s.\n", name);
-	clc.demofile = FS_FOpenFileWrite( name );
+	clc.demofile = FS_FOpenFileWriteAsync( name, qfalse );
 	if ( !clc.demofile ) {
 		Com_Printf ("ERROR: couldn't open.\n");
 		return;
@@ -2340,6 +2340,12 @@ void CL_Frame ( int msec ) {
 
 	SE_CheckForLanguageUpdates();	// will take zero time to execute unless language changes, then will reload strings.
 									//	of course this still doesn't work for menus...
+
+	// the demo is opened and written on the writer thread, so a failure shows up here
+	if ( clc.demorecording && FS_AsyncFailed( clc.demofile ) ) {
+		Com_Printf( "ERROR: couldn't write demos/%s.\n", clc.demoName );
+		CL_StopRecord_f();
+	}
 
 	if ( cls.state == CA_DISCONNECTED && !( Key_GetCatcher( ) & KEYCATCH_UI )
 		&& !com_sv_running->integer && cls.uiStarted ) {

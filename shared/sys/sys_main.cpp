@@ -30,6 +30,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include <dlfcn.h>
 #endif
 #include "qcommon/qcommon.h"
+#include "qcommon/fs_async.h"
 #include "sys_local.h"
 #include "sys_loadlib.h"
 #include "sys_public.h"
@@ -200,6 +201,13 @@ void Sys_Init( void ) {
 }
 
 static void NORETURN Sys_Exit( int ex ) {
+	static bool exiting;
+	if ( !exiting ) {	// once: what follows can end in Sys_Error, which comes back here
+		exiting = true;
+		Com_SaveConfigNow();
+		FSA_ExitDrain();
+	}
+
 	IN_Shutdown();
 #ifndef DEDICATED
 	SDL_Quit();

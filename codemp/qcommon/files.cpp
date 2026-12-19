@@ -31,6 +31,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
  *****************************************************************************/
 
 #include "qcommon/qcommon.h"
+#include "qcommon/fs_async.h"
 #include <sys/stat.h>
 
 #ifndef DEDICATED
@@ -307,6 +308,8 @@ typedef struct fileHandleData_s {
 	qboolean	zipFile;
 	pack_t		*zipPak;
 	char		name[MAX_ZPATH];
+	int			asyncStream;	// writes go to the writer thread (fs_async.cpp); no FILE here
+	int			asyncPos;
 } fileHandleData_t;
 
 static fileHandleData_t	fsh[MAX_FILE_HANDLES];
@@ -426,12 +429,27 @@ static fileHandle_t FS_HandleForFile(void) {
 	int		i;
 
 	for ( i = 1 ; i < MAX_FILE_HANDLES ; i++ ) {
-		if ( fsh[i].handleFiles.file.o == NULL ) {
+		if ( fsh[i].handleFiles.file.o == NULL && !fsh[i].asyncStream ) {
 			return i;
 		}
 	}
 	Com_Error( ERR_DROP, "FS_HandleForFile: none free" );
 	return 0;
+}
+
+// any use the writer thread doesn't cover: wait for it, then the handle goes on as an ordinary one
+static void FS_AsyncToSync( fileHandle_t f ) {
+	if ( !fsh[f].asyncStream ) {
+		return;
+	}
+#ifdef _DEBUG
+	Com_Printf( S_COLOR_YELLOW "WARNING: %s used as an ordinary file while written in the background\n", fsh[f].name );
+#endif
+	fsh[f].handleFiles.file.o = FSA_Detach( fsh[f].asyncStream );
+	fsh[f].asyncStream = 0;
+	if ( fsh[f].handleFiles.file.o ) {
+		fseek( fsh[f].handleFiles.file.o, 0, SEEK_END );
+	}
 }
 
 static FILE	*FS_FileForHandle( fileHandle_t f ) {
@@ -441,6 +459,7 @@ static FILE	*FS_FileForHandle( fileHandle_t f ) {
 	if (fsh[f].zipFile == qtrue) {
 		Com_Error( ERR_DROP, "FS_FileForHandle: can't get FILE on zip file" );
 	}
+	FS_AsyncToSync( f );
 	if ( ! fsh[f].handleFiles.file.o ) {
 		Com_Error( ERR_DROP, "FS_FileForHandle: NULL" );
 	}
@@ -639,6 +658,8 @@ Copy a fully specified file from one place to another
 =================
 */
 void FS_CopyFile( char *fromOSPath, char *toOSPath ) {
+	FSA_WaitOSPath( fromOSPath );
+	FSA_WaitOSPath( toOSPath );
 	FILE	*f;
 	int		len;
 	byte	*buf;
@@ -706,6 +727,7 @@ FS_Remove
 void FS_Remove( const char *osPath ) {
 	FS_CheckFilenameIsMutable( osPath, __func__ );
 
+	FSA_WaitOSPath( osPath );
 	remove( osPath );
 }
 
@@ -718,6 +740,7 @@ FS_HomeRemove
 void FS_HomeRemove( const char *homePath ) {
 	FS_CheckFilenameIsMutable( homePath, __func__ );
 
+	FSA_WaitName( homePath );
 	remove( FS_BuildOSPath( fs_homepath->string,
 			fs_gamedir, homePath ) );
 }
@@ -832,6 +855,7 @@ qboolean FS_ResolveDirFile( const char *qpath, char *out, int outSize )
 
 qboolean FS_FileExists( const char *file )
 {
+	FSA_WaitName( file );
 	return FS_FileInPathExists(FS_BuildOSPath(fs_homepath->string, fs_gamedir, file));
 }
 
@@ -1035,6 +1059,8 @@ void FS_Rename( const char *from, const char *to ) {
 	// don't let sound stutter
 	S_ClearSoundBuffer();
 
+	FSA_WaitName( from );
+	FSA_WaitName( to );
 	from_ospath = FS_BuildOSPath( fs_homepath->string, fs_gamedir, from );
 	to_ospath = FS_BuildOSPath( fs_homepath->string, fs_gamedir, to );
 
@@ -1073,6 +1099,12 @@ There are three cases handled:
 void FS_FCloseFile( fileHandle_t f ) {
 	FS_AssertInitialised();
 
+	if ( fsh[f].asyncStream ) {
+		FSA_Close( fsh[f].asyncStream );
+		Com_Memset( &fsh[f], 0, sizeof( fsh[f] ) );
+		return;
+	}
+
 	if (fsh[f].zipFile == qtrue) {
 		unzCloseCurrentFile( fsh[f].handleFiles.file.z );
 		if ( fsh[f].handleFiles.unique ) {
@@ -1100,6 +1132,7 @@ fileHandle_t FS_FOpenFileWrite( const char *filename, qboolean safe ) {
 	fileHandle_t	f;
 
 	FS_AssertInitialised();
+	FSA_WaitName( filename );
 
 	f = FS_HandleForFile();
 	fsh[f].zipFile = qfalse;
@@ -1133,6 +1166,37 @@ fileHandle_t FS_FOpenFileWrite( const char *filename, qboolean safe ) {
 }
 
 /*
+like FS_FOpenFileWrite, but the file is opened and written on the writer thread. replace: written beside the
+file and renamed over it at close, so a crash midway leaves the old one
+*/
+fileHandle_t FS_FOpenFileWriteAsync( const char *filename, qboolean replace ) {
+	char			*ospath;
+	fileHandle_t	f;
+
+	FS_AssertInitialised();
+
+	ospath = FS_BuildOSPath( fs_homepath->string, fs_gamedir, filename );
+	if ( fs_debug->integer ) {
+		Com_Printf( "FS_FOpenFileWriteAsync: %s\n", ospath );
+	}
+	FS_CheckFilenameIsMutable( ospath, __func__ );
+	if ( FS_CreatePath( ospath ) ) {
+		return 0;
+	}
+
+	f = FS_HandleForFile();
+	Com_Memset( &fsh[f], 0, sizeof( fsh[f] ) );
+	Q_strncpyz( fsh[f].name, filename, sizeof( fsh[f].name ) );
+	fsh[f].asyncStream = FSA_Open( ospath, filename, replace );
+	return f;
+}
+
+// qtrue once the writer thread could not open or write the file
+qboolean FS_AsyncFailed( fileHandle_t f ) {
+	return ( f > 0 && f < MAX_FILE_HANDLES && fsh[f].asyncStream ) ? FSA_Failed( fsh[f].asyncStream ) : qfalse;
+}
+
+/*
 ===========
 FS_FOpenFileAppend
 
@@ -1143,6 +1207,7 @@ fileHandle_t FS_FOpenFileAppend( const char *filename ) {
 	fileHandle_t	f;
 
 	FS_AssertInitialised();
+	FSA_WaitName( filename );
 
 	f = FS_HandleForFile();
 	fsh[f].zipFile = qfalse;
@@ -1649,6 +1714,8 @@ long FS_FOpenFileRead( const char *filename, fileHandle_t *file, qboolean unique
 
 	isUserConfig = !Q_stricmp( filename, "autoexec.cfg" ) || !Q_stricmp( filename, Q3CONFIG_CFG );
 
+	FSA_WaitName( filename );
+
 	//
 	// search through the path, one element at a time
 	//
@@ -1996,6 +2063,10 @@ int FS_Read( void *buffer, int len, fileHandle_t f ) {
 		return 0;
 	}
 
+	FS_AsyncToSync( f );
+	if ( !fsh[f].zipFile && !fsh[f].handleFiles.file.o ) {
+		return 0;
+	}
 	buf = (byte *)buffer;
 	fs_readCount += len;
 
@@ -2046,6 +2117,14 @@ int FS_Write( const void *buffer, int len, fileHandle_t h ) {
 
 	if ( !h ) {
 		return 0;
+	}
+
+	if ( fsh[h].asyncStream ) {
+		if ( len > 0 ) {
+			FSA_Write( fsh[h].asyncStream, buffer, len );
+			fsh[h].asyncPos += len;
+		}
+		return len;
 	}
 
 	f = FS_FileForHandle(h);
@@ -3803,7 +3882,7 @@ void FS_Path_f( void ) {
 	if (print)
 		Com_Printf( "\n" );
 	for ( i = 1 ; i < MAX_FILE_HANDLES ; i++ ) {
-		if ( fsh[i].handleFiles.file.o ) {
+		if ( fsh[i].handleFiles.file.o || fsh[i].asyncStream ) {
 			if (print)
 				Com_Printf( "handle %i: %s\n", i, fsh[i].name );
 		}
@@ -5045,6 +5124,9 @@ FS_Restart
 */
 void FS_Restart( int checksumFeed ) {
 
+	// settings still waiting to be saved go to the folder they came from
+	Com_SaveConfigNow();
+
 	// free anything we currently have loaded
 	FS_Shutdown(qfalse);
 
@@ -5192,6 +5274,9 @@ int		FS_FOpenFileByMode( const char *qpath, fileHandle_t *f, fsMode_t mode ) {
 
 int		FS_FTell( fileHandle_t f ) {
 	int pos;
+	if ( fsh[f].asyncStream ) {
+		return fsh[f].asyncPos;
+	}
 	if (fsh[f].zipFile == qtrue) {
 		pos = unztell(fsh[f].handleFiles.file.z);
 	} else {
@@ -5201,6 +5286,10 @@ int		FS_FTell( fileHandle_t f ) {
 }
 
 void	FS_Flush( fileHandle_t f ) {
+	if ( fsh[f].asyncStream ) {
+		FSA_Flush( fsh[f].asyncStream );
+		return;
+	}
 	fflush(fsh[f].handleFiles.file.o);
 }
 

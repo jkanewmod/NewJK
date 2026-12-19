@@ -237,6 +237,8 @@ if(BuildMPEngine OR BuildMPDed)
 		"${MPDir}/qcommon/cvar.cpp"
 		"${MPDir}/qcommon/disablewarnings.h"
 		"${MPDir}/qcommon/files.cpp"
+		"${MPDir}/qcommon/fs_async.cpp"
+		"${MPDir}/qcommon/fs_async.h"
 		"${MPDir}/qcommon/game_version.h"
 		"${MPDir}/qcommon/GenericParser2.cpp"
 		"${MPDir}/qcommon/GenericParser2.h"

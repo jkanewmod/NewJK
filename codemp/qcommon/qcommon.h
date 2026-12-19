@@ -616,6 +616,9 @@ int		FS_GetFileList(  const char *path, const char *extension, char *listbuf, in
 int		FS_GetModList(  char *listbuf, int bufsize );
 
 fileHandle_t	FS_FOpenFileWrite( const char *qpath, qboolean safe=qtrue );
+fileHandle_t	FS_FOpenFileWriteAsync( const char *qpath, qboolean replace );
+qboolean	FS_AsyncFailed( fileHandle_t f );
+void	Com_SaveConfigNow( void );
 // will properly create any needed paths and deal with seperater character issues
 
 int		FS_filelength( fileHandle_t f );
