@@ -451,7 +451,7 @@ void S_Init( void ) {
 	s_volumeAnnouncer = Cvar_Get("s_volumeAnnouncer", "", CVAR_ARCHIVE, "Announcer volume (0-1)");
 	s_volumeWeapon = Cvar_Get("s_volumeWeapon", "", CVAR_ARCHIVE, "Announcer volume (0-1)");
 	s_unfocused = Cvar_Get("s_unfocused", "0", CVAR_ARCHIVE, "Play sound while unfocused/minimized");
-	s_musicVolume = Cvar_Get ("s_musicvolume", "0.25", CVAR_ARCHIVE, "Music volume (0-1)" );
+	s_musicVolume = Cvar_Get ("s_musicvolume", "0", CVAR_ARCHIVE, "Music volume (0-1)" );
 	Cvar_CheckRange(s_musicVolume, 0, 1, qfalse);
 	s_separation = Cvar_Get ("s_separation", "0.5", CVAR_ARCHIVE);
 	s_khz = Cvar_Get ("s_khz", "44", CVAR_ARCHIVE|CVAR_LATCH);
