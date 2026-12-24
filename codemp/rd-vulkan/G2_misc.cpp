@@ -595,9 +595,6 @@ void G2_TransformModel(CGhoul2Info_v &ghoul2, const int frameNum, vec3_t scale, 
 			continue;
 		}
 //		assert(G2_MODEL_OK(&g));
-		// stop us building this model more than once per frame
-		g.mMeshFrameNum = frameNum;
-
 		// decide the LOD
 #ifdef _G2_GORE
 		if (ApplyGore)

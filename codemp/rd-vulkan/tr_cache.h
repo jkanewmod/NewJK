@@ -1,16 +1,9 @@
 #pragma once
 
 #include <qcommon/q_shared.h>
+#include <string>
+#include <unordered_map>
 #include <vector>
-
-/*
- * This stores the loaded file information that we need on retrieval
- */
-struct Asset
-{
-	qhandle_t		handle;
-	char			path[MAX_QPATH];
-};
 
 /* and shaderCache_t is needed for the model cache manager */
 struct ShaderCacheEntry
@@ -46,7 +39,7 @@ struct CachedFile
 class CModelCacheManager
 {
 public:
-	using AssetCache = std::vector<Asset>;
+	using AssetCache = std::unordered_map<std::string, qhandle_t>;	// 0 = failed to load
 	using FileCache = std::vector<CachedFile>;
 
 public:
@@ -81,7 +74,6 @@ public:
 	void		DumpNonPure();
 
 private:
-	AssetCache::iterator FindAsset( const char *name );
 	FileCache::iterator	FindFile( const char *name );
 
 	AssetCache assets;

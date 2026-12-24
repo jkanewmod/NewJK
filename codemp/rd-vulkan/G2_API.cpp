@@ -374,6 +374,7 @@ static size_t DeserializeGhoul2Info ( const char *buffer, CGhoul2Info& g2Info )
 	size = offsetof (CGhoul2Info, mTransformedVertsArray) - offsetof (CGhoul2Info, mModelindex);
 	memcpy (&g2Info.mModelindex, buffer, size);
 	buffer += size;
+	g2Info.mMeshFrameNum = 0;	// the stamps restart with the library
 
 	// Surfaces vector
 	size = *(int *)buffer;
@@ -921,8 +922,6 @@ qboolean G2API_SetSurfaceOnOff(CGhoul2Info_v &ghoul2, const char *surfaceName, c
 
 	if (G2_SetupModelPointers(ghlInfo))
 	{
-		// ensure we flush the cache
-		ghlInfo->mMeshFrameNum = 0;
 		return G2_SetSurfaceOnOff(ghlInfo, ghlInfo->mSlist, surfaceName, flags);
 	}
 	return qfalse;
@@ -951,8 +950,6 @@ int G2API_AddSurface(CGhoul2Info *ghlInfo, int surfaceNumber, int polyNumber, fl
 {
 	if (G2_SetupModelPointers(ghlInfo))
 	{
-		// ensure we flush the cache
-		ghlInfo->mMeshFrameNum = 0;
 		return G2_AddSurface(ghlInfo, surfaceNumber, polyNumber, BarycentricI, BarycentricJ, lod);
 	}
 	return -1;
@@ -962,8 +959,6 @@ qboolean G2API_RemoveSurface(CGhoul2Info *ghlInfo, const int index)
 {
 	if (G2_SetupModelPointers(ghlInfo))
 	{
-		// ensure we flush the cache
-		ghlInfo->mMeshFrameNum = 0;
 		return G2_RemoveSurface(ghlInfo->mSlist, index);
 	}
 	return qfalse;
@@ -2897,6 +2892,18 @@ extern timing_c G2PerformanceTimer_G2_SetupModelPointers;
 extern int G2Time_G2_SetupModelPointers;
 #endif
 
+/*
+	Looking a model up by name is the costly part of G2_SetupModelPointers, and cgame gets here many
+	times per player and frame. The result can't change until the next frame or until models are
+	freed; both advance the stamp, which mMeshFrameNum is compared with.
+*/
+static int g2PointerStamp = 1;
+
+void G2_InvalidateModelPointers( void )
+{
+	g2PointerStamp++;
+}
+
 qboolean G2_SetupModelPointers(CGhoul2Info *ghlInfo) // returns true if the model is properly set up
 {
 #ifdef G2_PERFORMANCE_ANALYSIS
@@ -2918,6 +2925,9 @@ qboolean G2_SetupModelPointers(CGhoul2Info *ghlInfo) // returns true if the mode
 #endif
 		return qtrue;
 	}
+
+	if ( ghlInfo->mValid && ghlInfo->mMeshFrameNum == g2PointerStamp )
+		return qtrue;
 
 	ghlInfo->mValid=false;
 
@@ -2977,6 +2987,7 @@ qboolean G2_SetupModelPointers(CGhoul2Info *ghlInfo) // returns true if the mode
 						ghlInfo->currentAnimModelSize=ghlInfo->aHeader->ofsEnd;
 						G2ERROR(ghlInfo->currentAnimModelSize,va("Zero sized Model? (gla) %s",ghlInfo->mFileName));
 						ghlInfo->mValid=true;
+						ghlInfo->mMeshFrameNum = g2PointerStamp;
 					}
 				}
 			}

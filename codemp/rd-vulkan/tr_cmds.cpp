@@ -402,6 +402,7 @@ void RE_BeginFrame( stereoFrame_t stereoFrame ) {
 	backEnd.doneBloom = qfalse;
 
 	tr.frameCount++;
+	G2_InvalidateModelPointers();
 	tr.frameSceneNum = 0;
 
 	//

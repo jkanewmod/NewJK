@@ -164,6 +164,7 @@ void CModelCacheManager::DeleteAll( void )
 
 	FileCache().swap(files);
 	AssetCache().swap(assets);
+	G2_InvalidateModelPointers();
 }
 
 /*
@@ -195,16 +196,9 @@ void CModelCacheManager::DumpNonPure( void )
 		}
 	}
 
-	ri.Printf( PRINT_DEVELOPER, "CCacheManager::DumpNonPure(): Ok\n");
-}
+	G2_InvalidateModelPointers();
 
-CModelCacheManager::AssetCache::iterator CModelCacheManager::FindAsset( const char *path )
-{
-	return std::find_if(
-		std::begin(assets), std::end(assets), [path]( const Asset& asset )
-		{
-			return strcmp(path, asset.path) == 0;
-		});
+	ri.Printf( PRINT_DEVELOPER, "CCacheManager::DumpNonPure(): Ok\n");
 }
 
 qhandle_t CModelCacheManager::GetModelHandle( const char *fileName )
@@ -212,11 +206,11 @@ qhandle_t CModelCacheManager::GetModelHandle( const char *fileName )
 	char path[MAX_QPATH];
 	NormalizePath(path, fileName, sizeof(path));
 
-	const auto it = FindAsset(path);
+	const auto it = assets.find(path);
 	if( it == std::end(assets) )
 		return -1; // asset not found
 
-	return it->handle;
+	return it->second;
 }
 
 void CModelCacheManager::InsertModelHandle( const char *fileName, qhandle_t handle )
@@ -224,10 +218,7 @@ void CModelCacheManager::InsertModelHandle( const char *fileName, qhandle_t hand
 	char path[MAX_QPATH];
 	NormalizePath(path, fileName, sizeof(path));
 
-	Asset asset;
-	asset.handle = handle;
-	Q_strncpyz(asset.path, path, sizeof(asset.path));
-	assets.emplace_back(asset);
+	assets[path] = handle;
 }
 
 qboolean CModelCacheManager::LevelLoadEnd( qboolean deleteUnusedByLevel )
@@ -261,6 +252,8 @@ qboolean CModelCacheManager::LevelLoadEnd( qboolean deleteUnusedByLevel )
 			++it;
 		}
 	}
+
+	G2_InvalidateModelPointers();
 
 	ri.Printf( PRINT_DEVELOPER, S_COLOR_GREEN "CModelCacheManager::LevelLoadEnd(): Ok\n");
 
