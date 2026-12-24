@@ -252,7 +252,7 @@ void RE_AddRefEntityToScene( const refEntity_t *ent ) {
 	{
 		CGhoul2Info_v	&ghoul2 = *((CGhoul2Info_v *)ent->ghoul2);
 
-		if (!ghoul2[0].mModel)
+		if (ghoul2.size() && !ghoul2[0].mModel)
 		{
 			// newjk: developer-only; this fires routinely and is not actionable for players
 			ri.Printf( PRINT_DEVELOPER, "Your ghoul2 instance has no model!\n");

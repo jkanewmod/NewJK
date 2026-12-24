@@ -78,7 +78,7 @@ int G2_Add_Bolt_Surf_Num(CGhoul2Info *ghlInfo, boltInfo_v &bltlist, surfaceInfo_
 	boltInfo_t			tempBolt;
 
 	// first up, make sure have a surface first
-	if (surfNum >= (int)slist.size())
+	if (surfNum < 0 || surfNum >= (int)slist.size())
 	{
 		return -1;
 	}

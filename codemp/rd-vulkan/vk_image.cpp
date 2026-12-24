@@ -773,7 +773,7 @@ static void vk_generate_upload( imgFlags_t flags, int imageWidth, int imageHeigh
 			VK_FORMAT_B4G4R4A4_UNORM_PACK16 :
 			VK_FORMAT_A1R5G5B5_UNORM_PACK16;
 
-		bytesPerPixel = 2;
+		// the buffer stays 4 bytes a pixel, vk_resample_image_data packs it on upload
 	}
 
 	upload_data->buffer_size = R_CalcUploadSize(
