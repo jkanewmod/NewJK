@@ -4834,6 +4834,18 @@ static void FixRenderCommandList( int newShader ) {
 				curCmd = (const void*)(cc_cmd + 1);
 				break;
 			}
+			case RC_VIDEOFRAME:
+			{
+				const videoFrameCommand_t* vf_cmd = (const videoFrameCommand_t*)curCmd;
+				curCmd = (const void*)(vf_cmd + 1);
+				break;
+			}
+			case RC_CAPTUREFRAME:	// newjk
+			{
+				const captureFrameCommand_t* cf_cmd = (const captureFrameCommand_t*)curCmd;
+				curCmd = (const void*)(cf_cmd + 1);
+				break;
+			}
 			case RC_END_OF_LIST:
 			default:
 				return;
