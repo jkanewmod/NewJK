@@ -214,9 +214,10 @@ qhandle_t RE_RegisterSkin( const char *name ) {
 */
 	}
 
-	char skinhead[MAX_QPATH]={0};
-	char skintorso[MAX_QPATH]={0};
-	char skinlower[MAX_QPATH]={0};
+	// each part is some of name (shorter than MAX_QPATH) plus ".skin"
+	char skinhead[MAX_QPATH+5]={0};
+	char skintorso[MAX_QPATH+5]={0};
+	char skinlower[MAX_QPATH+5]={0};
 	if ( RE_SplitSkins(name, (char*)&skinhead, (char*)&skintorso, (char*)&skinlower ) )
 	{//three part
 		hSkin = RE_RegisterIndividualSkin(skinhead, hSkin);
