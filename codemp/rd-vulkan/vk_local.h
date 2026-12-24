@@ -510,6 +510,26 @@ typedef struct vktcGen_s {
 	int32_t	type;
 } vktcGen_t;
 
+struct vkRenderPassDef_t {
+	VkAttachmentDescription attachments[3];
+	struct {
+		VkAttachmentReference	color;
+		VkAttachmentReference	depth;
+		VkAttachmentReference	resolve;
+	} attachment_ref;
+	VkSubpassDescription	subpass;
+	uint32_t				subpass_count;
+	VkSubpassDependency		dependencies[2];
+	uint32_t				attachmentCount;
+	uint32_t				dependencyCount;
+};
+
+struct vkRenderPass_t {
+	const char			*name;
+	vkRenderPassDef_t	def;
+	VkRenderPass		handle;
+};
+
 // this structure must be in sync with shader uniforms!
 typedef struct vkUniform_s {
 	// light/env/material parameters:
@@ -816,25 +836,30 @@ typedef struct {
 
 	// render passes
 	struct {
-		VkRenderPass main;
-		VkRenderPass gamma;
-		VkRenderPass screenmap;
-		VkRenderPass capture;
-
 		struct {
-			VkRenderPass extract;
+			VkSubpassDependency shader_to_color;
+			VkSubpassDependency color_to_shader; 
+			VkSubpassDependency present_final; 
+		} subpass_deps;
+
+		vkRenderPass_t main;
+		vkRenderPass_t gamma;
+		vkRenderPass_t screenmap;
+		vkRenderPass_t capture;
+		struct {
+			vkRenderPass_t extract;
 		} refraction;
 
 		struct {
-			VkRenderPass blur[VK_NUM_BLUR_PASSES * 2];
-			VkRenderPass extract;
-			VkRenderPass blend;
+			vkRenderPass_t blur[VK_NUM_BLUR_PASSES * 2];
+			vkRenderPass_t extract;
+			vkRenderPass_t blend;
 		} bloom;
 
 		struct {
-			VkRenderPass blur[VK_NUM_BLUR_PASSES * 2];
-			VkRenderPass extract;
-			VkRenderPass blend;
+			vkRenderPass_t blur[VK_NUM_BLUR_PASSES * 2];
+			vkRenderPass_t extract;
+			vkRenderPass_t blend;
 		} dglow;
 	} render_pass;
 
@@ -851,10 +876,6 @@ typedef struct {
 		VkFramebuffer screenmap;
 		VkFramebuffer capture;
 		
-		struct {
-			VkFramebuffer extract;
-		} refraction;
-
 		struct {
 			VkFramebuffer blur[VK_NUM_BLUR_PASSES * 2];
 			VkFramebuffer extract;
@@ -1292,7 +1313,9 @@ VkBuffer	vk_get_vertex_buffer( void );
 void		vk_update_descriptor( int tmu, VkDescriptorSet curDesSet );
 uint32_t	vk_find_pipeline_ext( uint32_t base, const Vk_Pipeline_Def *def, qboolean use );
 VkPipeline	vk_gen_pipeline( uint32_t index );
+void		vk_begin_render_pass( VkRenderPass renderPass, VkFramebuffer frameBuffer, qboolean clearValues, uint32_t width, uint32_t height );
 void		vk_end_render_pass( void );
+void		vk_begin_screenmap_render_pass( void );
 void		vk_begin_main_render_pass( void );
 void		vk_get_pipeline_def( uint32_t pipeline, Vk_Pipeline_Def *def );
 void		*vk_reserve_uniform( size_t size, size_t range, uint32_t *offset );
