@@ -21,6 +21,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 */
 
 #include "tr_local.h"
+#include <algorithm>
+#include <vector>
 
 // tr_shader.c -- this file deals with the parsing and definition of shaders
 
@@ -4757,6 +4759,7 @@ static void FixRenderCommandList( int newShader ) {
 
 	if ( cmdList ) {
 		const void* curCmd = cmdList->cmds;
+		std::vector<const drawSurf_t *> fixedLists;	// newjk: the screenmap pass queues the same list again
 
 		*( (int *)( cmdList->cmds + cmdList->used ) ) = RC_END_OF_LIST;
 
@@ -4792,22 +4795,23 @@ static void FixRenderCommandList( int newShader ) {
 			{
 				int i;
 				drawSurf_t	*drawSurf;
-				shader_t	*shader;
-				int			fogNum;
-				int			entityNum;
-				int			dlightMap;
 				int			sortedIndex;
 				const drawSurfsCommand_t* ds_cmd = (const drawSurfsCommand_t*)curCmd;
 
+				curCmd = (const void *)(ds_cmd + 1);
+				if ( ds_cmd->numDrawSurfs <= 0 )
+					break;	// the next list starts at the same address
+				if ( std::find( fixedLists.begin(), fixedLists.end(), ds_cmd->drawSurfs ) != fixedLists.end() )
+					break;
+				fixedLists.push_back( ds_cmd->drawSurfs );
+
 				for ( i = 0, drawSurf = ds_cmd->drawSurfs; i < ds_cmd->numDrawSurfs; i++, drawSurf++ ) {
-					R_DecomposeSort( drawSurf->sort, &entityNum, &shader, &fogNum, &dlightMap );
 					sortedIndex = (( drawSurf->sort >> QSORT_SHADERNUM_SHIFT ) & SHADERNUM_MASK);
 					if ( sortedIndex >= newShader ) {
-						sortedIndex = shader->sortedIndex;
-						drawSurf->sort = (sortedIndex << QSORT_SHADERNUM_SHIFT) | (entityNum << QSORT_REFENTITYNUM_SHIFT) | ( fogNum << QSORT_FOGNUM_SHIFT ) | (int)dlightMap;
+						// tr.sortedShaders has already moved, so the old index no longer finds the old shader
+						drawSurf->sort += ( 1u << QSORT_SHADERNUM_SHIFT );
 					}
 				}
-				curCmd = (const void *)(ds_cmd + 1);
 				break;
 			}
 			case RC_DRAW_BUFFER:
