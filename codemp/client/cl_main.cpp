@@ -1550,6 +1550,12 @@ void CL_BeginDownload( const char *localName, const char *remoteName ) {
 				"Remotename: %s\n"
 				"****************************\n", localName, remoteName);
 
+	// a long name can lose its extension
+	if ( !COM_CompareExtension( localName, ".pk3" ) || strlen( localName ) + sizeof( ".tmp" ) > sizeof( clc.downloadTempName ) ) {
+		Com_Error( ERR_DROP, "Refused download %s: invalid file name", localName );
+		return;
+	}
+
 	Q_strncpyz ( clc.downloadName, localName, sizeof(clc.downloadName) );
 	Com_sprintf( clc.downloadTempName, sizeof(clc.downloadTempName), "%s.tmp", localName );
 

@@ -1047,6 +1047,53 @@ void FS_SV_Rename( const char *from, const char *to, qboolean safe ) {
 
 /*
 ===========
+FS_SV_CheckDownloadedPak
+
+Returns NULL if a downloaded pk3 can be used, else what is wrong with it. pak is relative to fs_homepath
+===========
+*/
+const char *FS_SV_CheckDownloadedPak( const char *pak ) {
+	static const char *const programs[] = { ".dll", ".so", ".dylib", ".exe", ".qvm", ".bat", ".cmd" };
+	char *ospath = FS_BuildOSPath( fs_homepath->string, pak, "" );
+	ospath[strlen(ospath)-1] = '\0';
+
+	unzFile uf = unzOpen( ospath );
+	if ( !uf ) {
+		return "not a pk3 file";
+	}
+
+	const char *problem = NULL;
+	int err = unzGoToFirstFile( uf );
+	while ( err == UNZ_OK && !problem ) {
+		char name[MAX_ZPATH];
+		unz_file_info info;
+
+		err = unzGetCurrentFileInfo( uf, &info, name, sizeof(name), NULL, 0, NULL, 0 );
+		if ( err != UNZ_OK || info.size_filename >= sizeof(name) ) {
+			problem = "damaged pk3 file";
+			break;
+		}
+
+		const char *dot = strrchr( name, '.' );
+		for ( size_t i = 0; dot && i < ARRAY_LEN( programs ); i++ ) {
+			if ( !Q_stricmp( dot, programs[i] ) ) {
+				problem = "contains program files";
+			}
+		}
+		if ( !problem ) {
+			err = unzGoToNextFile( uf );
+		}
+	}
+	if ( !problem && err != UNZ_END_OF_LIST_OF_FILE ) {
+		problem = "damaged pk3 file";
+	}
+
+	unzClose( uf );
+	return problem;
+}
+
+/*
+===========
 FS_Rename
 
 ===========

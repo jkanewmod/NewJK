@@ -792,6 +792,15 @@ void CL_ParseDownload ( msg_t *msg ) {
 			FS_FCloseFile( clc.download );
 			clc.download = 0;
 
+			const char *problem = FS_SV_CheckDownloadedPak( clc.downloadTempName );
+			if ( problem ) {
+				char *path = FS_BuildOSPath( Cvar_VariableString( "fs_homepath" ), clc.downloadTempName, "" );
+				path[strlen(path)-1] = '\0';
+				FS_Remove( path );
+				Com_Error( ERR_DROP, "Refused download %s: %s.\n\nWith cl_allowDownload 0 you might be able to join without it.", clc.downloadName, problem );
+				return;
+			}
+
 			// rename the file
 			FS_SV_Rename ( clc.downloadTempName, clc.downloadName, qfalse );
 		}
