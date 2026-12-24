@@ -855,7 +855,7 @@ void vk_bind_pipeline( uint32_t pipeline ) {
 	vk_world.dirty_depth_attachment |= (vk.pipelines[pipeline].def.state_bits & GLS_DEPTHMASK_TRUE);
 }
 
-uint32_t vk_push_indirect( int count, const void *data );
+static VkDrawIndexedIndirectCommand *vk_reserve_indirect( uint32_t count, uint32_t *offset );
 static void vk_update_depth_range( Vk_Depth_Range depth_range )
 {
 	if ( vk.cmd->depth_range == depth_range )
@@ -902,25 +902,20 @@ void vk_draw_geometry( Vk_Depth_Range depth_range, qboolean indexed )
 	{
 		if ( tess.multiDrawPrimitives && tess.multiDrawPrimitives > 1 ) 
 		{
-			uint32_t j, firstOffset, offset;
-			size_t *index;
+			uint32_t j, firstOffset;
+			const size_t *index = (const size_t*)tess.multiDrawFirstIndex;
+			VkDrawIndexedIndirectCommand *cmd = vk_reserve_indirect( tess.multiDrawPrimitives, &firstOffset );
+
+			if ( !cmd )
+				return;
 
 			for ( j = 0; j < tess.multiDrawPrimitives; j++ ) 
 			{
-				VkDrawIndexedIndirectCommand indirectCmd = {};
-
-				index = (size_t*)tess.multiDrawFirstIndex + j;
-
-				indirectCmd.indexCount = tess.multiDrawNumIndexes[j];
-				indirectCmd.instanceCount = 1;
-				indirectCmd.firstIndex = (uint32_t)(*index);
-				indirectCmd.vertexOffset = 0;
-				indirectCmd.firstInstance = 0;
-
-				offset = vk_push_indirect( 1, &indirectCmd );
-
-				if ( j  == 0 )
-					firstOffset = offset;
+				cmd[j].indexCount = tess.multiDrawNumIndexes[j];
+				cmd[j].instanceCount = 1;
+				cmd[j].firstIndex = (uint32_t)index[j];
+				cmd[j].vertexOffset = 0;
+				cmd[j].firstInstance = 0;
 			}
 
 			qvkCmdDrawIndexedIndirect( 
@@ -1240,14 +1235,34 @@ avoidGen:
 	}
 }
 
+/*
+	Takes size bytes of the frame's buffer for the caller to fill; range is what the shader's block
+	spans from there. When it doesn't fit: NULL, offset ~0U, and the buffer grows for the next frame
+	(draws are skipped until then).
+*/
+void *vk_reserve_uniform( size_t size, size_t range, uint32_t *offset ) {
+	const VkDeviceSize start = PAD( (VkDeviceSize)vk.cmd->vertex_buffer_offset, (VkDeviceSize)vk.uniform_alignment );
+	const VkDeviceSize end = start + MAX( size, range );
+
+	if ( end > vk.geometry_buffer_size ) {
+		*offset = ~0U;
+		if ( end <= ( 1U << 31 ) )	// log2pad never ends above this
+			vk.geometry_buffer_size_new = MAX( vk.geometry_buffer_size_new, log2pad( (uint32_t)end, 1 ) );
+		return NULL;
+	}
+
+	*offset = (uint32_t)start;
+	vk.cmd->vertex_buffer_offset = start + size;
+
+	return vk.cmd->vertex_buffer_ptr + start;
+}
+
 uint32_t vk_append_uniform( const void *uniform, size_t size, uint32_t min_offset ) {
-	const uint32_t offset = PAD(vk.cmd->vertex_buffer_offset, (VkDeviceSize)vk.uniform_alignment);
+	uint32_t offset;
+	void *dst = vk_reserve_uniform( min_offset, size, &offset );
 
-	if ( offset + min_offset > vk.geometry_buffer_size )
-		return ~0U;
-
-	Com_Memcpy( vk.cmd->vertex_buffer_ptr + offset, uniform, size );
-	vk.cmd->vertex_buffer_offset = offset + min_offset;
+	if ( dst )
+		Com_Memcpy( dst, uniform, size );
 
 	return offset;
 }
@@ -1255,6 +1270,9 @@ uint32_t vk_append_uniform( const void *uniform, size_t size, uint32_t min_offse
 static uint32_t vk_push_uniform( const vkUniform_t *uniform ) 
 {
 	const uint32_t offset = vk_append_uniform( uniform, sizeof(*uniform), vk.uniform_item_size );
+
+	if ( offset == ~0U )
+		return offset;
 
 	vk_reset_descriptor( VK_DESC_UNIFORM );
 	vk_update_descriptor( VK_DESC_UNIFORM, vk.cmd->uniform_descriptor );
@@ -1267,7 +1285,10 @@ static uint32_t vk_push_uniform( const vkUniform_t *uniform )
 static uint32_t vk_push_uniform_global( const vkUniformGlobal_t *uniform ) 
 {	
 	const uint32_t offset = vk_append_uniform( uniform, sizeof(*uniform), vk.uniform_global_item_size );
-	
+
+	if ( offset == ~0U )
+		return offset;
+
 	vk_reset_descriptor( VK_DESC_UNIFORM );
 	vk_update_descriptor( VK_DESC_UNIFORM, vk.cmd->uniform_descriptor );
 	vk_update_descriptor_offset( VK_DESC_UNIFORM_GLOBAL_BINDING, offset );
@@ -1276,22 +1297,18 @@ static uint32_t vk_push_uniform_global( const vkUniformGlobal_t *uniform )
 }
 #endif
 
-uint32_t vk_push_indirect( int count, const void *data ) 
+static VkDrawIndexedIndirectCommand *vk_reserve_indirect( uint32_t count, uint32_t *offset )
 {
-	const uint32_t offset = vk.cmd->indirect_buffer_offset;	// no alignment for indirect buffer?
-	const uint32_t size = count * sizeof(VkDrawIndexedIndirectCommand);
+	const VkDeviceSize start = vk.cmd->indirect_buffer_offset;
+	const VkDeviceSize end = start + count * sizeof(VkDrawIndexedIndirectCommand);
 
-	if (offset + size > vk.indirect_buffer_size) {
-		// schedule geometry buffer resize
-		vk.indirect_buffer_size_new = log2pad(offset + size, 1);
-		Com_Printf("resize"); //hmmm
-	}
-	else {
-		Com_Memcpy(vk.cmd->indirect_buffer_ptr + offset, data, size);
-		vk.cmd->indirect_buffer_offset = (VkDeviceSize)offset + size;
-	}
+	if ( end > vk.indirect_buffer_size )
+		return NULL;
 
-	return offset;
+	*offset = (uint32_t)start;
+	vk.cmd->indirect_buffer_offset = end;
+
+	return (VkDrawIndexedIndirectCommand *)( vk.cmd->indirect_buffer_ptr + start );
 }
 
 /*
@@ -2270,7 +2287,7 @@ void RB_SurfaceSpritesVBO( srfSprites_t *surf )
 	RB_EndSurface();
 
 	int current_ent = -1;
-	uint32_t i, j, offset, firstOffset, pipeline;
+	uint32_t i, j, firstOffset, pipeline;
 	float push_constants[16]; // mvp transform
 
 	for ( i = 0; i < tr.ss.groups_count; i++ )
@@ -2352,6 +2369,9 @@ void RB_SurfaceSpritesVBO( srfSprites_t *surf )
 
 		uint32_t set_count = fog_stage ? 4: 3;
 
+		if ( offsets[0] == ~0U )
+			break;
+
 		qvkCmdBindDescriptorSets(vk.cmd->command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
 		vk.pipeline_layout_surface_sprite, 0, set_count, sets, ARRAY_LEN(offsets), offsets);
 
@@ -2360,21 +2380,18 @@ void RB_SurfaceSpritesVBO( srfSprites_t *surf )
 		if ( group->num_commands > 10 && r_surfaceSprites->integer == 2 ) 
 			vk_merge_surface_sprite_commands( group ); 
 
+		VkDrawIndexedIndirectCommand *cmd = vk_reserve_indirect( group->num_commands, &firstOffset );
+
+		if ( !cmd )
+			break;
+
 		for ( j = 0; j < group->num_commands; j++ )
 		{
-			const vk_ss_group_cmd_t* cmd = &group->cmd[j];
-			VkDrawIndexedIndirectCommand indirectCmd = {};
-
-			indirectCmd.indexCount = 6;
-			indirectCmd.instanceCount = cmd->numInstances;
-			indirectCmd.firstIndex = 0;
-			indirectCmd.vertexOffset = 0;
-			indirectCmd.firstInstance = cmd->firstInstance;
-
-			offset = vk_push_indirect(1, &indirectCmd);
-
-			if ( j == 0 )
-				firstOffset = offset;
+			cmd[j].indexCount = 6;
+			cmd[j].instanceCount = group->cmd[j].numInstances;
+			cmd[j].firstIndex = 0;
+			cmd[j].vertexOffset = 0;
+			cmd[j].firstInstance = group->cmd[j].firstInstance;
 		}
 
 		qvkCmdDrawIndexedIndirect(

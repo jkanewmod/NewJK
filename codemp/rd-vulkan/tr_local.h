@@ -2909,7 +2909,7 @@ void		vk_flush_upload_batch( void );
 
 // ghoul2
 void		RB_TransformBones( const trRefEntity_t *ent, const trRefdef_t *refdef );
-int			RB_GetBoneUboOffset( CRenderableSurface *surf );
+uint32_t	RB_GetBoneUboOffset( CRenderableSurface *surf );
 
 // surface sprites
 #ifdef USE_VBO_SS
