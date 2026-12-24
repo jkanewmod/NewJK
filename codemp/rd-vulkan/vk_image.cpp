@@ -50,6 +50,9 @@ textureMode_t modes[] = {
 
 void vk_update_descriptor_set( image_t *image, qboolean mipmap );
 
+// keeps IMGFLAG_2DMIPS images a little sharper than plain trilinear
+#define MIPS2D_LOD_BIAS -0.5f
+
 /*
 =================
 Pool and scratch
@@ -425,7 +428,7 @@ VkSampler vk_find_sampler( const Vk_Sampler_Def *def ) {
 	desc.addressModeU = address_mode;
 	desc.addressModeV = address_mode;
 	desc.addressModeW = address_mode;
-	desc.mipLodBias = 0.0f;
+	desc.mipLodBias = def->lodBias;
 
 	if ( def->noAnisotropy || mipmap_mode == VK_SAMPLER_MIPMAP_MODE_NEAREST || mag_filter == VK_FILTER_NEAREST ) {
 		desc.anisotropyEnable = VK_FALSE;
@@ -705,6 +708,7 @@ static void vk_generate_upload( imgFlags_t flags, int imageWidth, int imageHeigh
 {
 	qboolean mipmap = (flags & IMGFLAG_MIPMAP) ? qtrue : qfalse;
 	qboolean picmip = (flags & IMGFLAG_PICMIP) ? qtrue : qfalse;
+	qboolean genMips = ( mipmap || (flags & IMGFLAG_2DMIPS) ) ? qtrue : qfalse;
 
 	byte* resampled_buffer = NULL;
 	byte* compressed_buffer = NULL;
@@ -779,7 +783,7 @@ static void vk_generate_upload( imgFlags_t flags, int imageWidth, int imageHeigh
 	upload_data->buffer_size = R_CalcUploadSize(
 		scaled_width,
 		scaled_height,
-		mipmap,
+		genMips,
 		compressed,
 		bytesPerPixel);
 
@@ -862,7 +866,7 @@ static void vk_generate_upload( imgFlags_t flags, int imageWidth, int imageHeigh
 
 	miplevel = 0;
 
-	if (mipmap) {
+	if (genMips) {
 		while (scaled_width > 1 || scaled_height > 1) {
 			R_MipMap(mip_buffer, mip_buffer, scaled_width, scaled_height);
 
@@ -876,7 +880,7 @@ static void vk_generate_upload( imgFlags_t flags, int imageWidth, int imageHeigh
 
 			miplevel++;
 
-			if (r_colorMipLevels->integer) {
+			if (r_colorMipLevels->integer && mipmap) {
 				R_BlendOverTexture(mip_buffer, scaled_width * scaled_height, miplevel);
 			}
 
@@ -1742,7 +1746,13 @@ void vk_update_descriptor_set( image_t *image, qboolean mipmap ) {
 
 	sampler_def.address_mode = image->wrapClampMode;
 
-	if (mipmap) {
+	if (mipmap && (image->flags & IMGFLAG_2DMIPS)) {
+		sampler_def.gl_mag_filter = GL_LINEAR;
+		sampler_def.gl_min_filter = GL_LINEAR_MIPMAP_LINEAR;
+		sampler_def.noAnisotropy = qtrue;
+		sampler_def.lodBias = MIPS2D_LOD_BIAS;
+	}
+	else if (mipmap) {
 		sampler_def.gl_mag_filter = gl_filter_max;
 		sampler_def.gl_min_filter = gl_filter_min;
 	}

@@ -1268,6 +1268,9 @@ static qboolean ParseStage(shaderStage_t *stage, const char **text)
 				if (shader.noLightScale)
 					flags |= IMGFLAG_NOLIGHTSCALE;
 
+				if (shader.noMipMaps && shader.lightmapIndex[0] == LIGHTMAP_2D)
+					flags |= IMGFLAG_2DMIPS;
+
 				stage->bundle[0].image[0] = R_FindImageFile(token, flags);
 
 
@@ -1316,6 +1319,9 @@ static qboolean ParseStage(shaderStage_t *stage, const char **text)
 
 			if (shader.noLightScale)
 				flags |= IMGFLAG_NOLIGHTSCALE;
+
+			if (shader.noMipMaps && shader.lightmapIndex[0] == LIGHTMAP_2D)
+				flags |= IMGFLAG_2DMIPS;
 
 			stage->bundle[0].image[0] = R_FindImageFile(token, flags);
 
@@ -1373,6 +1379,9 @@ static qboolean ParseStage(shaderStage_t *stage, const char **text)
 
 					if( bClamp )
 						flags |= IMGFLAG_CLAMPTOEDGE;
+
+					if ( shader.noMipMaps && shader.lightmapIndex[0] == LIGHTMAP_2D )
+						flags |= IMGFLAG_2DMIPS;
 
 					images[num] = R_FindImageFile( token, flags );
 					if ( !images[num] )
@@ -3299,6 +3308,8 @@ shader_t *R_FindShader( const char *name, const int *lightmapIndex, const byte *
 		else
 		{
 			flags |= IMGFLAG_CLAMPTOEDGE;
+			if (lightmapIndex[0] == LIGHTMAP_2D)
+				flags |= IMGFLAG_2DMIPS;
 		}
 
 		image = R_FindImageFile(strippedName, flags);

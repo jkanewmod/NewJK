@@ -535,6 +535,7 @@ typedef struct {
 
 	qboolean max_lod_1_0; // fixed 1.0 lod
 	qboolean noAnisotropy;
+	float lodBias;
 } Vk_Sampler_Def;
 
 struct ImageChunk_t {

@@ -232,6 +232,7 @@ typedef enum
 	IMGFLAG_NOSCALE			= 0x0080,
 	IMGFLAG_RGB				= 0x0100,
 	IMGFLAG_COLORSHIFT		= 0x0200,
+	IMGFLAG_2DMIPS			= 0x0400, // 2D image: mips + trilinear so it stays clean when drawn small
 } imgFlags_t;
 
 #if defined( _WIN32 )

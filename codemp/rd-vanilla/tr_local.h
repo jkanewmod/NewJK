@@ -120,6 +120,7 @@ typedef struct image_s {
 
 	bool		mipmap;
 	bool		allowPicmip;
+	bool		mip2D;				// 2D image: mips + trilinear so it stays clean when drawn small
 
 	short		iLastLevelUsedOn;
 
@@ -1600,9 +1601,9 @@ model_t		*R_AllocModel( void );
 
 void    	R_Init( void );
 
-image_t		*R_FindImageFile( const char *name, qboolean mipmap, qboolean allowPicmip, qboolean allowTC, int glWrapClampMode );
+image_t		*R_FindImageFile( const char *name, qboolean mipmap, qboolean allowPicmip, qboolean allowTC, int glWrapClampMode, bool mip2D = false );
 
-image_t		*R_CreateImage( const char *name, const byte *pic, int width, int height, GLenum format, qboolean mipmap, qboolean allowPicmip, qboolean allowTC, int wrapClampMode, bool bRectangle = false );
+image_t		*R_CreateImage( const char *name, const byte *pic, int width, int height, GLenum format, qboolean mipmap, qboolean allowPicmip, qboolean allowTC, int wrapClampMode, bool bRectangle = false, bool mip2D = false );
 
 qboolean	R_GetModeInfo( int *width, int *height, int mode );
 

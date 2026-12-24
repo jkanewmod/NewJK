@@ -239,7 +239,7 @@ void R_ImageList_f( void ) {
 		texels   += image->width*image->height;
 		texBytes += image->width*image->height * R_BytesPerTex (image->internalFormat);
 		ri->Printf( PRINT_ALL,   "%4i: %4i %4i  %s ",
-			i, image->width, image->height, yesno[image->mipmap] );
+			i, image->width, image->height, image->mip2D ? "2d " : yesno[image->mipmap] );
 		switch ( image->internalFormat ) {
 		case 1:
 			ri->Printf( PRINT_ALL, "I    " );
@@ -577,7 +577,7 @@ static void Upload32( unsigned *data,
 						 qboolean isLightmap,
 						 qboolean allowTC,
 						 int *pformat,
-						 word *pUploadWidth, word *pUploadHeight, bool bRectangle = false )
+						 word *pUploadWidth, word *pUploadHeight, bool bRectangle = false, bool mip2D = false )
 {
 	GLuint uiTarget = GL_TEXTURE_2D;
 	if ( bRectangle )
@@ -712,17 +712,18 @@ static void Upload32( unsigned *data,
 		*pUploadHeight = height;
 
 		// copy or resample data as appropriate for first MIP level
-		if (!mipmap)
+		if (!mipmap && !mip2D)
 		{
 			qglTexImage2D( uiTarget, 0, *pformat, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, data );
 			goto done;
 		}
 
-		R_LightScaleTexture (data, width, height, (qboolean)!mipmap );
+		if (mipmap)
+			R_LightScaleTexture (data, width, height, (qboolean)!mipmap );
 
 		qglTexImage2D( uiTarget, 0, *pformat, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, data );
 
-		if (mipmap)
+		if (mipmap || mip2D)
 		{
 			int		miplevel;
 
@@ -738,7 +739,7 @@ static void Upload32( unsigned *data,
 					height = 1;
 				miplevel++;
 
-				if ( r_colorMipLevels->integer )
+				if ( r_colorMipLevels->integer && mipmap )
 				{
 					R_BlendOverTexture( (byte *)data, width * height, mipBlendColors[miplevel] );
 				}
@@ -753,7 +754,13 @@ static void Upload32( unsigned *data,
 
 done:
 
-	if (mipmap)
+	if (mip2D)
+	{
+		qglTexParameterf(uiTarget, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR );
+		qglTexParameterf(uiTarget, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
+		qglTexParameterf(uiTarget, GL_TEXTURE_LOD_BIAS, -0.5f );	// a little sharper than plain trilinear
+	}
+	else if (mipmap)
 	{
 		qglTexParameterf(uiTarget, GL_TEXTURE_MIN_FILTER, gl_filter_min);
 		qglTexParameterf(uiTarget, GL_TEXTURE_MAG_FILTER, gl_filter_max);
@@ -929,7 +936,7 @@ qboolean RE_RegisterImages_LevelLoadEnd(void)
 //
 // This is called by both R_FindImageFile and anything that creates default images...
 //
-static image_t *R_FindImageFile_NoLoad(const char *name, qboolean mipmap, qboolean allowPicmip, qboolean allowTC, int glWrapClampMode )
+static image_t *R_FindImageFile_NoLoad(const char *name, qboolean mipmap, qboolean allowPicmip, qboolean allowTC, int glWrapClampMode, bool mip2D )
 {
 	if (!name) {
 		return NULL;
@@ -950,6 +957,9 @@ static image_t *R_FindImageFile_NoLoad(const char *name, qboolean mipmap, qboole
 		if ( strcmp( pName, "*white" ) ) {
 			if ( pImage->mipmap != !!mipmap ) {
 				ri->Printf( PRINT_ALL, S_COLOR_YELLOW  "WARNING: reused image %s with mixed mipmap parm\n", pName );
+			}
+			if ( pImage->mip2D != mip2D ) {
+				ri->Printf( PRINT_DEVELOPER, S_COLOR_YELLOW  "WARNING: reused image %s with mixed 2D mipmap parm\n", pName );
 			}
 			if ( pImage->allowPicmip != !!allowPicmip ) {
 				ri->Printf( PRINT_ALL, S_COLOR_YELLOW  "WARNING: reused image %s with mixed allowPicmip parm\n", pName );
@@ -977,7 +987,7 @@ This is the only way any image_t are created
 ================
 */
 image_t *R_CreateImage( const char *name, const byte *pic, int width, int height,
-					   GLenum format, qboolean mipmap, qboolean allowPicmip, qboolean allowTC, int glWrapClampMode, bool bRectangle )
+					   GLenum format, qboolean mipmap, qboolean allowPicmip, qboolean allowTC, int glWrapClampMode, bool bRectangle, bool mip2D )
 {
 	image_t		*image;
 	qboolean	isLightmap = qfalse;
@@ -1003,7 +1013,7 @@ image_t *R_CreateImage( const char *name, const byte *pic, int width, int height
 		Com_Error( ERR_FATAL, "R_CreateImage: %s dimensions (%i x %i) not power of 2!\n",name,width,height);
 	}
 
-	image = R_FindImageFile_NoLoad(name, mipmap, allowPicmip, allowTC, glWrapClampMode );
+	image = R_FindImageFile_NoLoad(name, mipmap, allowPicmip, allowTC, glWrapClampMode, mip2D );
 	if (image) {
 		return image;
 	}
@@ -1019,6 +1029,7 @@ image_t *R_CreateImage( const char *name, const byte *pic, int width, int height
 
 	image->mipmap = !!mipmap;
 	image->allowPicmip = !!allowPicmip;
+	image->mip2D = mip2D && !mipmap && !bRectangle;
 
 	Q_strncpyz(image->imgName, name, sizeof(image->imgName));
 
@@ -1051,7 +1062,7 @@ image_t *R_CreateImage( const char *name, const byte *pic, int width, int height
 								allowTC,
 								&image->internalFormat,
 								&image->width,
-								&image->height, bRectangle );
+								&image->height, bRectangle, image->mip2D );
 
 	qglTexParameterf( uiTarget, GL_TEXTURE_WRAP_S, glWrapClampMode );
 	qglTexParameterf( uiTarget, GL_TEXTURE_WRAP_T, glWrapClampMode );
@@ -1080,7 +1091,7 @@ Finds or loads the given image.
 Returns NULL if it fails, not a default image.
 ==============
 */
-image_t	*R_FindImageFile( const char *name, qboolean mipmap, qboolean allowPicmip, qboolean allowTC, int glWrapClampMode ) {
+image_t	*R_FindImageFile( const char *name, qboolean mipmap, qboolean allowPicmip, qboolean allowTC, int glWrapClampMode, bool mip2D ) {
 	image_t	*image;
 	int		width, height;
 	byte	*pic;
@@ -1098,7 +1109,7 @@ image_t	*R_FindImageFile( const char *name, qboolean mipmap, qboolean allowPicmi
 	}
 	R_PredecodeNote( name, -1 );
 
-	image = R_FindImageFile_NoLoad(name, mipmap, allowPicmip, allowTC, glWrapClampMode );
+	image = R_FindImageFile_NoLoad(name, mipmap, allowPicmip, allowTC, glWrapClampMode, mip2D );
 	if (image) {
 		return image;
 	}
@@ -1120,7 +1131,7 @@ image_t	*R_FindImageFile( const char *name, qboolean mipmap, qboolean allowPicmi
 		return NULL;
 	}
 
-	image = R_CreateImage( ( char * ) name, pic, width, height, GL_RGBA, mipmap, allowPicmip, allowTC, glWrapClampMode );
+	image = R_CreateImage( ( char * ) name, pic, width, height, GL_RGBA, mipmap, allowPicmip, allowTC, glWrapClampMode, false, mip2D );
 	Z_Free( pic );
 	return image;
 }

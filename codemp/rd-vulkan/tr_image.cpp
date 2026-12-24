@@ -232,7 +232,7 @@ void R_ImageList_f( void ) {
 			sizeSuffix = "Gb";
 		}
 
-		ri.Printf( PRINT_ALL, " %3i %5i %5i %s %4i%s %s %s\n", i, image->uploadWidth, image->uploadHeight, format, displaySize, sizeSuffix, yesno[(int)image->mipmap], image->imgName );
+		ri.Printf( PRINT_ALL, " %3i %5i %5i %s %4i%s %s %s\n", i, image->uploadWidth, image->uploadHeight, format, displaySize, sizeSuffix, (image->flags & IMGFLAG_MIPMAP) ? "yes" : ((image->flags & IMGFLAG_2DMIPS) ? "2d " : "no "), image->imgName );
 		estTotalSize += estSize;
 	}
 
