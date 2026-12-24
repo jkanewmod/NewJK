@@ -589,11 +589,11 @@ void G2_TransformModel(CGhoul2Info_v &ghoul2, const int frameNum, vec3_t scale, 
 	{
 		CGhoul2Info &g=ghoul2[i];
 		// don't bother with models that we don't care about.
-		if (!g.mValid)
+		// a freed slot, or a model whose skeleton was never built, has no bone cache to read
+		if (!g.mValid || g.mModelindex == -1 || !g.mBoneCache)
 		{
 			continue;
 		}
-		assert(g.mBoneCache);
 //		assert(G2_MODEL_OK(&g));
 		// stop us building this model more than once per frame
 		g.mMeshFrameNum = frameNum;
@@ -1588,7 +1588,8 @@ void G2_TraceModels(CGhoul2Info_v &ghoul2, vec3_t rayStart, vec3_t rayEnd, Colli
 #endif
 
 		// don't bother with models that we don't care about.
-		if (!ghoul2[i].mValid)
+		// without a bone cache G2_TransformModel skipped it, so its transformed verts are stale
+		if (!ghoul2[i].mValid || ghoul2[i].mModelindex == -1 || !ghoul2[i].mBoneCache)
 		{
 			continue;
 		}

@@ -1038,6 +1038,7 @@ qboolean G2API_RemoveGhoul2Model(CGhoul2Info_v **ghlRemove, const int modelIndex
 
 	   	 // set us to be the 'not active' state
 		ghlInfo[modelIndex].mModelindex = -1;
+		ghlInfo[modelIndex].mValid = false;
 
 		int newSize = ghlInfo.size();
 		// now look through the list from the back and see if there is a block of -1's we can resize off the end of the list
@@ -1125,6 +1126,7 @@ qboolean G2API_RemoveGhoul2Models(CGhoul2Info_v **ghlRemove)
 
 	   	 // set us to be the 'not active' state
 		ghlInfo[modelIndex].mModelindex = -1;
+		ghlInfo[modelIndex].mValid = false;
 	}
 
 	newSize = ghlInfo.size();
