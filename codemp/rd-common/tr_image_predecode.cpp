@@ -80,12 +80,12 @@ static pdState_t *pd;
 static qboolean (*s_prepArg)( const char *name, int arg, predecodePrep_t *in );
 static void *(*s_prepare)( const char *file, const byte *pic, int width, int height, const predecodePrep_t *in );
 
-static void PD_Run( pdJob_t *job )
+static void PD_Run( pdJob_t *job, bool worker )
 {
 	job->ok = ( job->type == PD_JPG )
 		? R_JPGDecodeInto( (const byte *)job->data, job->len, job->out, job->width, job->height ) == qtrue
 		: R_PNGDecodeInto( (const byte *)job->data, job->len, job->out, job->width, job->height ) == qtrue;
-	if ( job->ok && job->prep ) {
+	if ( worker && job->ok && job->prep ) {
 		job->prepared = pd->prepare( job->file.c_str(), job->out, job->width, job->height, &job->in );
 	}
 }
@@ -104,7 +104,7 @@ static void PD_Worker( void )
 		pd->queue.pop_front();
 		job->state = PD_RUNNING;
 		lock.unlock();
-		PD_Run( job );
+		PD_Run( job, true );
 		lock.lock();
 		job->state = PD_DONE;
 		pd->done.notify_all();
@@ -139,7 +139,7 @@ static void PD_Finish( pdJob_t *job )
 			}
 		}
 		lock.unlock();
-		PD_Run( job );
+		PD_Run( job, false );	// prepare leaves thread_local data that would keep the library from unloading
 		job->state = PD_DONE;
 		return;
 	}
