@@ -1008,9 +1008,9 @@ static void vk_set_entity_light_constants( vkUniformEntity_t &uniform, const vec
 
 	VectorScale(ambientLight, normalizeFactor, uniform.ambientLight);
 	VectorScale(directedLight, normalizeFactor, uniform.directedLight);
-	VectorCopy(lightDir, uniform.lightOrigin);
+	VectorCopy(lightDir, uniform.localLightOrigin);
 
-	uniform.lightOrigin[3] = 0.0f;
+	uniform.localLightOrigin[3] = 0.0f;
 }
 
 static void vk_update_entity_light_constants( vkUniformEntity_t &uniform, const trRefEntity_t *refEntity )
@@ -1122,11 +1122,11 @@ static void vk_update_fog_constants(const trRefdef_t* refdef)
 	size_t size;
 	vkUniformFog_t uniform = {};
 
-	uniform.num_fogs = tr.world ? ( tr.world->numfogs - 1 ) : 0;
+	uniform.num_fogs = tr.world ? MIN( tr.world->numfogs - 1, (int)ARRAY_LEN( uniform.fogs ) ) : 0;
 
 	size = sizeof(vec4_t);
 
-	for ( i = 0; i < MIN(uniform.num_fogs, 16); ++i )
+	for ( i = 0; (int)i < uniform.num_fogs; ++i )
 	{
 		const fog_t *fog = tr.world->fogs + i + 1;
 		vkUniformFogEntry_t *fogData = uniform.fogs + i;
