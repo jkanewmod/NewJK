@@ -1998,6 +1998,23 @@ static void vk_compute_colors( const int b, const shaderStage_t *pStage, int for
 		rgbGen = CGEN_IDENTITY;
 	}
 
+	/*
+		newjk: model buffers carry no vertex colors, they count as white, and the shader only adds
+		baseColor. Folding the vertex part in here keeps the alpha that an entity fade, alphaGen
+		const and the like put in baseColor.
+	*/
+	if ( alphaGen == AGEN_VERTEX || alphaGen == AGEN_ONE_MINUS_VERTEX ) {	// with any rgbGen
+		baseColor[3] += vertColor[3];
+		vertColor[3] = 0.0f;
+	}
+	if ( rgbGen == CGEN_EXACT_VERTEX || rgbGen == CGEN_VERTEX || rgbGen == CGEN_ONE_MINUS_VERTEX ) {
+		for ( int i = 0; i < 4; i++ ) {
+			baseColor[i] += vertColor[i];
+			vertColor[i] = 0.0f;
+		}
+		rgbGen = CGEN_IDENTITY;
+	}
+
 	uniform_global.bundle[b].rgbGen = (uint32_t)rgbGen;
 	uniform_global.bundle[b].alphaGen = (uint32_t)alphaGen;
 
