@@ -1,4 +1,4 @@
-// Windows jump list: the newest recent servers, each launching the game with +connect
+// Windows jump list: Quick Join, then the newest recent servers, each launching the game with +connect
 
 #include "client.h"
 
@@ -34,27 +34,20 @@ static qboolean JL_WasRemoved( IObjectArray *removed, const wchar_t *args ) {
 	return qfalse;
 }
 
-static IShellLinkW *JL_MakeLink( const wchar_t *exe, const wchar_t *dir, const serverInfo_t *server, const wchar_t *args ) {
+static IShellLinkW *JL_MakeLink( const wchar_t *exe, const wchar_t *dir, const char *title, const char *description, const wchar_t *args ) {
 	IShellLinkW *link;
 	if ( FAILED( CoCreateInstance( CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS( &link ) ) ) )
 		return NULL;
 
-	const char *adr = NET_AdrToString( server->adr );
-	char title[MAX_NAME_LENGTH];
-	Q_strncpyz( title, server->hostName, sizeof( title ) );
-	Q_StripColor( title );
-	if ( !title[0] )
-		Q_strncpyz( title, adr, sizeof( title ) );
-
-	wchar_t wtitle[MAX_NAME_LENGTH], wadr[64];
+	wchar_t wtitle[MAX_NAME_LENGTH], wdesc[64];
 	JL_Widen( title, wtitle, ARRAY_LEN( wtitle ) );
-	JL_Widen( adr, wadr, ARRAY_LEN( wadr ) );
+	JL_Widen( description, wdesc, ARRAY_LEN( wdesc ) );
 
 	link->SetPath( exe );
 	link->SetArguments( args );
 	link->SetWorkingDirectory( dir );
 	link->SetIconLocation( exe, 0 );
-	link->SetDescription( wadr );
+	link->SetDescription( wdesc );
 
 	IPropertyStore *props;
 	qboolean ok = qfalse;
@@ -78,6 +71,34 @@ static IShellLinkW *JL_MakeLink( const wchar_t *exe, const wchar_t *dir, const s
 	return link;
 }
 
+static IShellLinkW *JL_ServerLink( const wchar_t *exe, const wchar_t *dir, const serverInfo_t *server, const wchar_t *args ) {
+	const char *adr = NET_AdrToString( server->adr );
+	char title[MAX_NAME_LENGTH];
+	Q_strncpyz( title, server->hostName, sizeof( title ) );
+	Q_StripColor( title );
+	if ( !title[0] )
+		Q_strncpyz( title, adr, sizeof( title ) );
+	return JL_MakeLink( exe, dir, title, adr, args );
+}
+
+static const char *JL_AddCategory( ICustomDestinationList *list, IObjectCollection *items, const wchar_t *name ) {
+	IObjectArray *array;
+	const char *err = NULL;
+	if ( SUCCEEDED( items->QueryInterface( IID_PPV_ARGS( &array ) ) ) ) {
+		if ( FAILED( list->AppendCategory( name, array ) ) )
+			err = "AppendCategory failed";
+		array->Release();
+	}
+	return err;
+}
+
+// somewhere for quick join to go: a recent server, or the last server the mod saved
+static qboolean JL_CanQuickJoin( void ) {
+	if ( cls.numrecentservers > 0 )
+		return qtrue;
+	return (qboolean)( Cvar_VariableIntegerValue( "ui_reconnect_valid" ) == 1 && Cvar_VariableString( "ui_reconnect_address" )[0] );
+}
+
 static const char *JL_Build( void ) {
 	wchar_t exe[MAX_PATH], dir[MAX_PATH];
 	DWORD len = GetModuleFileNameW( NULL, exe, MAX_PATH );
@@ -95,40 +116,52 @@ static const char *JL_Build( void ) {
 	const char *err = NULL;
 	UINT maxSlots = 0;
 	IObjectArray *removed = NULL;
-	IObjectCollection *items = NULL;
+	IObjectCollection *quick = NULL, *items = NULL;
 	if ( FAILED( list->BeginList( &maxSlots, IID_PPV_ARGS( &removed ) ) ) ) {
 		err = "BeginList failed";
-	} else if ( FAILED( CoCreateInstance( CLSID_EnumerableObjectCollection, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS( &items ) ) ) ) {
+	} else if ( FAILED( CoCreateInstance( CLSID_EnumerableObjectCollection, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS( &quick ) ) )
+		|| FAILED( CoCreateInstance( CLSID_EnumerableObjectCollection, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS( &items ) ) ) ) {
 		err = "no object collection";
 		list->AbortList();
 	} else {
 		int added = 0;
-		for ( int i = 0; i < cls.numrecentservers && added < JUMPLIST_SERVERS && added < (int)maxSlots; i++ ) {
+		const wchar_t *quickArgs = L"+nm_quickjoin";
+		if ( JL_CanQuickJoin() && maxSlots > 0 && !JL_WasRemoved( removed, quickArgs ) ) {
+			IShellLinkW *link = JL_MakeLink( exe, dir, "Quick Join", "Join the busiest recent server", quickArgs );
+			if ( link ) {
+				quick->AddObject( link );
+				link->Release();
+				added++;
+				err = JL_AddCategory( list, quick, L"Quick Join" );
+			}
+		}
+		int servers = 0;
+		for ( int i = 0; i < cls.numrecentservers && servers < JUMPLIST_SERVERS && added < (int)maxSlots; i++ ) {
 			wchar_t args[96];
 			char cargs[96];
 			Com_sprintf( cargs, sizeof( cargs ), "+connect %s", NET_AdrToString( cls.recentServers[i].adr ) );
 			JL_Widen( cargs, args, ARRAY_LEN( args ) );
 			if ( JL_WasRemoved( removed, args ) )
 				continue;
-			IShellLinkW *link = JL_MakeLink( exe, dir, &cls.recentServers[i], args );
+			IShellLinkW *link = JL_ServerLink( exe, dir, &cls.recentServers[i], args );
 			if ( link ) {
 				items->AddObject( link );
 				link->Release();
 				added++;
+				servers++;
 			}
 		}
-		if ( added ) {
-			IObjectArray *array;
-			if ( SUCCEEDED( items->QueryInterface( IID_PPV_ARGS( &array ) ) ) ) {
-				if ( FAILED( list->AppendCategory( L"Recents", array ) ) )
-					err = "AppendCategory failed";
-				array->Release();
-			}
+		if ( servers ) {
+			const char *catErr = JL_AddCategory( list, items, L"Recents" );
+			if ( !err )
+				err = catErr;
 		}
 		if ( FAILED( list->CommitList() ) && !err )
 			err = "CommitList failed";
 	}
 
+	if ( quick )
+		quick->Release();
 	if ( items )
 		items->Release();
 	if ( removed )

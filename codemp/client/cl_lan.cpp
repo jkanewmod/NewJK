@@ -108,15 +108,16 @@ static void LAN_CleanRecentName( char *out, const char *in, int size ) {
 	out[n] = '\0';
 }
 
-static void LAN_LoadRecentServers( void ) {
+// reads the recents file into out, newest first; qfalse if it can't be read
+static qboolean LAN_ReadRecentServers( serverInfo_t *out, int *count ) {
 	fileHandle_t f;
-	cls.numrecentservers = 0;
+	*count = 0;
 	int len = FS_SV_FOpenFileRead( RECENTS_FILE, &f );
 	if ( !f )
-		return;
+		return qfalse;
 	if ( len <= 0 || len > 16384 ) {
 		FS_FCloseFile( f );
-		return;
+		return qfalse;
 	}
 	char *buf = (char *)Z_Malloc( len + 1, TAG_TEMP_WORKSPACE, qtrue );
 	FS_Read( buf, len, f );
@@ -124,7 +125,7 @@ static void LAN_LoadRecentServers( void ) {
 	buf[len] = '\0';
 
 	char *p = buf;
-	while ( *p && cls.numrecentservers < MAX_RECENT_SERVERS ) {
+	while ( *p && *count < MAX_RECENT_SERVERS ) {
 		char *eol = strpbrk( p, "\r\n" );
 		if ( eol )
 			*eol = '\0';
@@ -134,12 +135,12 @@ static void LAN_LoadRecentServers( void ) {
 		netadr_t adr;
 		if ( *p && NET_StringToAdr( p, &adr ) && adr.type != NA_BAD && adr.type != NA_LOOPBACK ) {
 			int i;
-			for ( i = 0; i < cls.numrecentservers; i++ ) {
-				if ( NET_CompareAdr( cls.recentServers[i].adr, adr ) )
+			for ( i = 0; i < *count; i++ ) {
+				if ( NET_CompareAdr( out[i].adr, adr ) )
 					break;
 			}
-			if ( i == cls.numrecentservers ) {
-				serverInfo_t *server = &cls.recentServers[cls.numrecentservers++];
+			if ( i == *count ) {
+				serverInfo_t *server = &out[(*count)++];
 				Com_Memset( server, 0, sizeof( *server ) );
 				server->adr = adr;
 				if ( name && *name )
@@ -155,6 +156,36 @@ static void LAN_LoadRecentServers( void ) {
 		p = eol + 1;
 	}
 	Z_Free( buf );
+	return qtrue;
+}
+
+static void LAN_LoadRecentServers( void ) {
+	LAN_ReadRecentServers( cls.recentServers, &cls.numrecentservers );
+}
+
+// takes the file's list, which another game window may have changed, keeping what this one knows of each server
+static void LAN_SyncRecentServers( void ) {
+	if ( com_noConfigWrite && com_noConfigWrite->integer )
+		return;
+	serverInfo_t *disk = (serverInfo_t *)Z_Malloc( sizeof( cls.recentServers ), TAG_TEMP_WORKSPACE, qtrue );
+	int count;
+	if ( LAN_ReadRecentServers( disk, &count ) ) {
+		for ( int i = 0; i < count; i++ ) {
+			for ( int j = 0; j < cls.numrecentservers; j++ ) {
+				if ( NET_CompareAdr( cls.recentServers[j].adr, disk[i].adr ) ) {
+					char name[MAX_NAME_LENGTH];
+					Q_strncpyz( name, disk[i].hostName, sizeof( name ) );
+					disk[i] = cls.recentServers[j];
+					if ( cls.recentServers[j].ping <= 0 ) // no answer yet: the file's name may be newer
+						Q_strncpyz( disk[i].hostName, name, sizeof( disk[i].hostName ) );
+					break;
+				}
+			}
+		}
+		Com_Memcpy( cls.recentServers, disk, count * sizeof( serverInfo_t ) );
+		cls.numrecentservers = count;
+	}
+	Z_Free( disk );
 }
 
 void LAN_InitRecentServers( void ) {
@@ -163,21 +194,28 @@ void LAN_InitRecentServers( void ) {
 		CL_UpdateJumpList();
 }
 
+static int LAN_FindRecentServer( netadr_t adr ) {
+	for ( int i = 0; i < cls.numrecentservers; i++ ) {
+		if ( NET_CompareAdr( cls.recentServers[i].adr, adr ) )
+			return i;
+	}
+	return -1;
+}
+
 // records a recent server's real name, saving only when it changed
 void LAN_SetRecentServerName( netadr_t adr, const char *name ) {
 	char clean[MAX_NAME_LENGTH];
 	LAN_CleanRecentName( clean, name, sizeof( clean ) );
 	if ( !clean[0] )
 		return;
-	for ( int i = 0; i < cls.numrecentservers; i++ ) {
-		serverInfo_t *server = &cls.recentServers[i];
-		if ( NET_CompareAdr( server->adr, adr ) ) {
-			if ( strcmp( server->hostName, clean ) ) {
-				Q_strncpyz( server->hostName, clean, sizeof( server->hostName ) );
-				LAN_SaveRecentServers();
-			}
-			return;
-		}
+	int i = LAN_FindRecentServer( adr );
+	if ( i < 0 || !strcmp( cls.recentServers[i].hostName, clean ) )
+		return;
+	LAN_SyncRecentServers(); // a change to save: start from the newest list
+	i = LAN_FindRecentServer( adr );
+	if ( i >= 0 && strcmp( cls.recentServers[i].hostName, clean ) ) {
+		Q_strncpyz( cls.recentServers[i].hostName, clean, sizeof( cls.recentServers[i].hostName ) );
+		LAN_SaveRecentServers();
 	}
 }
 
@@ -186,6 +224,7 @@ void LAN_AddRecentServer( netadr_t adr, const char *name ) {
 	if ( adr.type == NA_LOOPBACK || adr.type == NA_BAD )
 		return;
 
+	LAN_SyncRecentServers();
 	serverInfo_t entry;
 	int i;
 	for ( i = 0; i < cls.numrecentservers; i++ ) {
@@ -345,6 +384,9 @@ void LAN_RemoveServer(int source, const char *addr) {
 			count = &cls.numrecentservers;
 			servers = &cls.recentServers[0];
 			break;
+	}
+	if (source == AS_RECENTS) {
+		LAN_SyncRecentServers();
 	}
 	if (servers) {
 		netadr_t comp;
