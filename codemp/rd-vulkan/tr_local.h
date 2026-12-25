@@ -157,6 +157,7 @@ typedef struct dlight_s {
 
 	int				additive;			// texture detail is lost tho when the lightmap is dark
 	qboolean		linear;
+	qboolean		onWalls;			// reaches world surfaces, not only models
 #ifdef USE_PMLIGHT
 	struct litSurf_s* head;
 	struct litSurf_s* tail;
@@ -2225,6 +2226,7 @@ Ghoul2 Insert Start
 extern	cvar_t	*r_noPrecacheGLA;
 #endif
 
+extern	cvar_t	*r_potato;				// trade looks for speed on old PCs
 extern	cvar_t	*r_noServerGhoul2;
 /*
 Ghoul2 Insert End
@@ -2456,6 +2458,7 @@ void R_ClearFlares( void );
 void RB_AddFlare( void *surface, int fogNum, vec3_t point, vec3_t color, vec3_t normal );
 void RB_AddDlightFlares( void );
 void RB_RenderFlares ( void );
+float R_LodScale( void );
 
 /*
 ============================================================
@@ -2536,7 +2539,7 @@ void RE_SetNextEntityNum( int entityNum );
 int RE_GetSurfaceCount( void );
 void RE_AddMiniRefEntityToScene( const miniRefEntity_t *ent );
 void RE_AddPolyToScene( qhandle_t hShader , int numVerts, const polyVert_t *verts, int num );
-// newjk: noShadowFromEntity accepted for parity and ignored in this backend
+// newjk: only the LIGHT_LOWEND_WALLS bit of noShadowFromEntity matters in this backend
 void RE_AddLightToScene( const vec3_t org, float intensity, float r, float g, float b, int noShadowFromEntity );
 void RE_AddAdditiveLightToScene( const vec3_t org, float intensity, float r, float g, float b );
 void RE_RenderScene( const refdef_t *fd );

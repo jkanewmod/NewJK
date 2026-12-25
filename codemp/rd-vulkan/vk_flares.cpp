@@ -466,7 +466,7 @@ void RB_RenderFlares( void ) {
 	flare_t** prev;
 	qboolean	draw;
 
-	if ( !r_flares->integer )
+	if ( !r_flares->integer || r_potato->integer )
 		return;
 
 	if ( vk.renderPassIndex == RENDER_PASS_SCREENMAP )

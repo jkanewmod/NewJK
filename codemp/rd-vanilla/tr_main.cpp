@@ -23,6 +23,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 
 // tr_main.c -- main control flow for each frame
 #include "tr_local.h"
+#include "tr_smp.h"
 #include "ghoul2/g2_local.h"
 
 trGlobals_t		tr;
@@ -181,7 +182,7 @@ void R_LocalPointToWorld (const vec3_t local, vec3_t world) {
 	world[2] = local[0] * tr.ori.axis[0][2] + local[1] * tr.ori.axis[1][2] + local[2] * tr.ori.axis[2][2] + tr.ori.origin[2];
 }
 
-float preTransEntMatrix[16];
+thread_local float preTransEntMatrix[16];	// set and used by both halves of a frame
 
 /*
 =================
@@ -862,6 +863,8 @@ static qboolean SurfIsOffscreen( const drawSurf_t *drawSurf, vec4_t clipDest[128
 	unsigned int pointOr = 0;
 	unsigned int pointAnd = (unsigned int)~0;
 
+	SMP_Sync();	// tess is the back end's
+
 	R_RotateForViewer();
 
 	R_DecomposeSort( drawSurf->sort, &entityNum, &shader, &fogNum, &dlighted );
@@ -1112,6 +1115,10 @@ void R_AddDrawSurf( surfaceType_t *surface, shader_t *shader,
 		return;
 	}
 
+	if ( R_ShaderPlaysVideo( shader ) ) {
+		SMP_DrawOnOneCore();
+	}
+
 	// instead of checking for overflow, we just mask the index
 	// so it wraps around
 	index = tr.refdef.numDrawSurfs & DRAWSURF_MASK;
@@ -1197,6 +1204,48 @@ void R_SortDrawSurfs( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 R_AddEntitySurfaces
 =============
 */
+static bool R_SpriteOutOfView( const refEntity_t *e, const shader_t *shader ) {
+	vec3_t	center, half;
+	float	radius;
+
+	if ( shader->remappedShader ) {
+		shader = shader->remappedShader;
+	}
+	if ( shader->numDeforms ) {
+		return false;	// may be drawn elsewhere
+	}
+
+	VectorCopy( e->origin, center );
+
+	switch ( e->reType ) {
+	case RT_SPRITE:
+		radius = fabsf( e->radius ) * 1.4143f;
+		break;
+	case RT_ORIENTED_QUAD:
+		radius = fabsf( e->radius ) * 1.4143f * ( VectorLength( e->axis[1] ) + VectorLength( e->axis[2] ) );
+		break;
+	case RT_LINE:
+	case RT_ORIENTEDLINE:
+	case RT_CYLINDER:
+		VectorAdd( e->origin, e->oldorigin, center );
+		VectorScale( center, 0.5f, center );
+		VectorSubtract( e->origin, center, half );
+		radius = VectorLength( half );
+		if ( e->reType == RT_LINE ) {
+			radius += fabsf( e->radius );
+		} else if ( e->reType == RT_ORIENTEDLINE ) {
+			radius += fabsf( e->data.line.width );
+		} else {
+			radius += Q_max( fabsf( e->radius ), fabsf( e->rotation ) );
+		}
+		break;
+	default:
+		return false;
+	}
+
+	return R_CullPointAndRadius( center, radius + 1.0f ) == CULL_OUT;
+}
+
 void R_AddEntitySurfaces (void) {
 	trRefEntity_t	*ent;
 	shader_t		*shader;
@@ -1245,6 +1294,9 @@ void R_AddEntitySurfaces (void) {
 				continue;
 			}
 			shader = R_GetShaderByHandle( ent->e.customShader );
+			if ( R_SpriteOutOfView( &ent->e, shader ) ) {
+				continue;
+			}
 			R_AddDrawSurf( &entitySurface, shader, R_SpriteFogNum( ent ), 0 );
 			break;
 

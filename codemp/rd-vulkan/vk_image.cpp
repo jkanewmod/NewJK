@@ -437,6 +437,9 @@ VkSampler vk_find_sampler( const Vk_Sampler_Def *def ) {
 		desc.anisotropyEnable = ( r_ext_texture_filter_anisotropic->integer && vk.samplerAnisotropy ) ? VK_TRUE : VK_FALSE;
 		if ( desc.anisotropyEnable ) {
 			desc.maxAnisotropy = MIN( r_ext_max_anisotropy->integer, vk.maxAnisotropy );
+			if ( def->lowEnd ) {
+				desc.maxAnisotropy = MIN( desc.maxAnisotropy, 2.0f );
+			}
 		}
 	}
 
@@ -1754,6 +1757,7 @@ void vk_update_descriptor_set( image_t *image, qboolean mipmap ) {
 	else if (mipmap) {
 		sampler_def.gl_mag_filter = gl_filter_max;
 		sampler_def.gl_min_filter = gl_filter_min;
+		sampler_def.lowEnd = r_potato->integer ? qtrue : qfalse;
 	}
 	else {
 		sampler_def.gl_mag_filter = GL_LINEAR;

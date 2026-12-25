@@ -375,7 +375,7 @@ static void R_AddWorldSurface( msurface_t *surf, int dlightBits, qboolean noView
 		R_AddDrawSurf( surf->data, surf->shader, surf->fogIndex, 0 );
 		
 #if defined(USE_VBO_SS)
-		if ( vk.vboWorldActive && r_surfaceSprites->integer )
+		if ( vk.vboWorldActive && r_surfaceSprites->integer && !r_potato->integer )
 		{
 			for ( uint32_t i = 0, numSprites = surf->surface_sprites.num_stages; i < numSprites; ++i )
 			{
@@ -636,7 +636,7 @@ void R_AddBrushModelSurfaces ( trRefEntity_t *ent ) {
 	for ( i = 0; i < tr.viewParms.num_dlights; i++ ) {
 		dl = &tr.viewParms.dlights[i];
 
-		if ( !R_LightCullBounds( dl, bmodel->bounds[0], bmodel->bounds[1] ) ) {
+		if ( dl->onWalls && !R_LightCullBounds( dl, bmodel->bounds[0], bmodel->bounds[1] ) ) {
 			tr.lightCount++;
 			tr.light = dl;
 
@@ -1543,6 +1543,9 @@ void R_AddWorldSurfaces ( void ) {
 	{
 		dl = &tr.viewParms.dlights[i];
 		dl->head = dl->tail = NULL;
+		if ( !dl->onWalls ) {
+			continue;
+		}
 		if (R_CullDlight(dl) == CULL_OUT) {
 			tr.pc.c_light_cull_out++;
 			continue;

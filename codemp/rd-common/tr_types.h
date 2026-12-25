@@ -36,6 +36,9 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 
 #define	MAX_MINI_ENTITIES	1024
 
+// or'd into AddLightToScene's noShadowFromEntity, for rd-vanilla and rd-vulkan: this light still reaches walls with r_potato
+#define	LIGHT_LOWEND_WALLS	0x10000
+
 // renderfx flags
 #define	RF_MINLIGHT			0x00001	// allways have some light (viewmodel, some items)
 #define	RF_THIRD_PERSON		0x00002	// don't draw through eyes, only mirrors (player bodies, chat sprites)
@@ -342,6 +345,9 @@ Ghoul2 Insert End
 */
 	int			 numLods;
 	qboolean	bspInstance;
+	mdxmSurface_t **simpleSurfaces;	// rd-vanilla: simple version made at load, [surface]
+	int			numSimpleLods;		// drawn instead of this many detail levels
+	qboolean	simpleTried;
 } model_t;
 #endif // RENDERER_HAS_OWN_MODEL_T
 

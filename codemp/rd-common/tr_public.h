@@ -416,6 +416,11 @@ typedef struct refimport_s {
 	qboolean		(*FS_LooseFileExists)				( const char *filename );
 	int				(*FS_Prefetch)						( const char *qpath, qboolean urgent );
 	void			(*FS_PrefetchClear)					( void );
+
+	// drawing from a second thread
+	qboolean		(*WIN_GL_MakeCurrent)				( qboolean current );	// for the calling thread
+	void			(*WIN_GL_Swap)						( void );				// WIN_Present without the window changes
+	qboolean		(*WIN_ChangesPending)				( void );				// WIN_Present has more to do than swap
 } refimport_t;
 
 // this is the only function actually exported at the linker level

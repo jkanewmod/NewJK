@@ -535,6 +535,7 @@ typedef struct {
 
 	qboolean max_lod_1_0; // fixed 1.0 lod
 	qboolean noAnisotropy;
+	qboolean lowEnd; // samplers outlive a map change, r_potato may not
 	float lodBias;
 } Vk_Sampler_Def;
 

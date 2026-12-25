@@ -200,8 +200,24 @@ void R_AddMarkFragments(int numClipPoints, vec3_t clipPoints[2][MAX_VERTS_ON_POL
 				   int maxFragments, markFragment_t *fragmentBuffer,
 				   int *returnedPoints, int *returnedFragments,
 				   vec3_t mins, vec3_t maxs) {
-	int pingPong, i;
+	int pingPong, i, j;
 	markFragment_t	*mf;
+
+	// everything behind one plane: nothing would be left (points up to 0.5 in front of a plane count as on it)
+	for ( i = 0 ; i < numPlanes ; i++ ) {
+		const float *n = normals[i];
+
+		for ( j = 0 ; j < numClipPoints ; j++ ) {
+			const float *p = clipPoints[0][j];
+
+			if ( p[0] * n[0] + p[1] * n[1] + p[2] * n[2] > dists[i] ) {
+				break;
+			}
+		}
+		if ( j == numClipPoints ) {
+			return;
+		}
+	}
 
 	// chop the surface by all the bounding planes of the to be projected polygon
 	pingPong = 0;

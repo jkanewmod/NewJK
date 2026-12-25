@@ -148,6 +148,12 @@ static int R_CullModel( mdvModel_t *model, const trRefEntity_t *ent, vec3_t boun
 	}
 }
 
+float R_LodScale( void ) {
+	const float scale = r_lodscale->value + r_autolodscalevalue->value;
+
+	return r_potato->integer ? scale * 0.5f : scale;
+}
+
 /*
 =================
 R_ComputeLOD
@@ -184,7 +190,7 @@ int R_ComputeLOD( trRefEntity_t *ent ) {
 
 		if ( ( projectedRadius = ProjectRadius( radius, ent->e.origin ) ) != 0 )
 		{
-			lodscale = (r_lodscale->value+r_autolodscalevalue->value);
+			lodscale = R_LodScale();
 			if ( lodscale > 20 )
 			{
 				lodscale = 20;

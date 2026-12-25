@@ -22,6 +22,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 */
 
 #include "tr_local.h"
+#include "tr_smp.h"
 
 inline void Q_CastShort2Float(float *f, const short *s)
 {
@@ -271,7 +272,7 @@ static int R_DlightFace( srfSurfaceFace_t *face, int dlightBits ) {
 		tr.pc.c_dlightSurfacesCulled++;
 	}
 
-	face->dlightBits = dlightBits;
+	face->dlightBits[smpFrame] = dlightBits;
 	return dlightBits;
 }
 
@@ -299,42 +300,49 @@ static int R_DlightGrid( srfGridMesh_t *grid, int dlightBits ) {
 		tr.pc.c_dlightSurfacesCulled++;
 	}
 
-	grid->dlightBits = dlightBits;
+	grid->dlightBits[smpFrame] = dlightBits;
 	return dlightBits;
 }
 
 
 static int R_DlightTrisurf( srfTriangles_t *surf, int dlightBits ) {
-	// FIXME: more dlight culling to trisurfs...
-	surf->dlightBits = dlightBits;
+	surf->dlightBits[smpFrame] = dlightBits;
 	return dlightBits;
-#if 0
-	int			i;
-	dlight_t	*dl;
+}
 
-	for ( i = 0 ; i < tr.refdef.num_dlights ; i++ ) {
+// drops the lights whose box does not touch the surface, ProjectDlightTexture would find no triangle for them
+static int R_DlightBounds( const msurface_t *surf, int dlightBits, qboolean isBmodel ) {
+	const vec3_t *bounds;
+
+	const shader_t *drawn = surf->shader->remappedShader ? surf->shader->remappedShader : surf->shader;
+
+	if ( surf->shader->numDeforms || drawn->numDeforms ) {
+		return dlightBits;	// deformed vertexes can leave the bounds
+	}
+	if ( *surf->data == SF_FACE ) {
+		bounds = ((srfSurfaceFace_t *)surf->data)->bounds;
+	} else if ( *surf->data == SF_TRIANGLES ) {
+		bounds = ((srfTriangles_t *)surf->data)->bounds;
+	} else {
+		return dlightBits;
+	}
+
+	for ( int i = 0 ; i < tr.refdef.num_dlights ; i++ ) {
 		if ( ! ( dlightBits & ( 1 << i ) ) ) {
 			continue;
 		}
-		dl = &tr.refdef.dlights[i];
-		if ( dl->origin[0] - dl->radius > grid->meshBounds[1][0]
-			|| dl->origin[0] + dl->radius < grid->meshBounds[0][0]
-			|| dl->origin[1] - dl->radius > grid->meshBounds[1][1]
-			|| dl->origin[1] + dl->radius < grid->meshBounds[0][1]
-			|| dl->origin[2] - dl->radius > grid->meshBounds[1][2]
-			|| dl->origin[2] + dl->radius < grid->meshBounds[0][2] ) {
-			// dlight doesn't reach the bounds
-			dlightBits &= ~( 1 << i );
+		const dlight_t	*dl = &tr.refdef.dlights[i];
+		const float		*origin = isBmodel ? dl->transformed : dl->origin;
+
+		for ( int j = 0 ; j < 3 ; j++ ) {
+			if ( origin[j] - dl->radius > bounds[1][j] + 1.0f || origin[j] + dl->radius < bounds[0][j] - 1.0f ) {
+				dlightBits &= ~( 1 << i );
+				break;
+			}
 		}
 	}
 
-	if ( !dlightBits ) {
-		tr.pc.c_dlightSurfacesCulled++;
-	}
-
-	grid->dlightBits = dlightBits;
 	return dlightBits;
-#endif
 }
 
 /*
@@ -383,17 +391,20 @@ static void R_AddWorldSurface( msurface_t *surf, int dlightBits, qboolean noView
 		if ( surf->viewCount == tr.viewCount )
 		{
 			// already in this view, but lets make sure all the dlight bits are set
+			if ( dlightBits ) {
+				dlightBits = R_DlightBounds( surf, dlightBits, qfalse );
+			}
 			if ( *surf->data == SF_FACE )
 			{
-				((srfSurfaceFace_t *)surf->data)->dlightBits |= dlightBits;
+				((srfSurfaceFace_t *)surf->data)->dlightBits[smpFrame] |= dlightBits;
 			}
 			else if ( *surf->data == SF_GRID )
 			{
-				((srfGridMesh_t *)surf->data)->dlightBits |= dlightBits;
+				((srfGridMesh_t *)surf->data)->dlightBits[smpFrame] |= dlightBits;
 			}
 			else if ( *surf->data == SF_TRIANGLES )
 			{
-				((srfTriangles_t *)surf->data)->dlightBits |= dlightBits;
+				((srfTriangles_t *)surf->data)->dlightBits[smpFrame] |= dlightBits;
 			}
 			return;
 		}
@@ -423,7 +434,7 @@ static void R_AddWorldSurface( msurface_t *surf, int dlightBits, qboolean noView
 
 	// check for dlighting
 	if ( dlightBits ) {
-		dlightBits = R_DlightSurface( surf, dlightBits );
+		dlightBits = R_DlightSurface( surf, R_DlightBounds( surf, dlightBits, noViewCount ) );
 		dlightBits = ( dlightBits != 0 );
 	}
 
@@ -1691,5 +1702,12 @@ void R_AddWorldSurfaces (void) {
 		tr.refdef.num_dlights = 32 ;
 	}
 
-	R_RecursiveWorldNode( tr.world->nodes, 15, ( 1 << tr.refdef.num_dlights ) - 1 );
+	unsigned int dlightBits = 0;
+	for ( int i = 0 ; i < tr.refdef.num_dlights ; i++ ) {
+		if ( tr.refdef.dlights[i].onWalls ) {
+			dlightBits |= 1u << i;
+		}
+	}
+
+	R_RecursiveWorldNode( tr.world->nodes, 15, dlightBits );
 }

@@ -24,6 +24,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // tr_models.c -- model loading and caching
 
 #include "tr_local.h"
+#include "tr_smp.h"
 #include "qcommon/disablewarnings.h"
 #include "qcommon/sstring.h"	// #include <string>
 
@@ -350,6 +351,8 @@ qboolean RE_RegisterModels_LevelLoadEnd(qboolean bDeleteEverythingNotUsedThisLev
 {
 	qboolean bAtLeastoneModelFreed = qfalse;
 
+	SMP_Sync();
+
 	assert(CachedModels);
 
 	ri->Printf( PRINT_DEVELOPER, S_COLOR_RED "RE_RegisterModels_LevelLoadEnd():\n");
@@ -514,6 +517,8 @@ static void RE_RegisterModels_DeleteAll(void)
 static int giRegisterMedia_CurrentLevel=0;
 void RE_RegisterMedia_LevelLoadBegin(const char *psMapName, ForceReload_e eForceReload)
 {
+	SMP_Sync();
+
 	// for development purposes we may want to ditch certain media just before loading a map...
 	//
 	bool bDeleteModels	= eForceReload == eForceReload_MODELS || eForceReload == eForceReload_ALL;
@@ -1223,6 +1228,7 @@ Ghoul2 Insert Start
 	//
 	for (mh=mhHashTable[hash]; mh; mh=mh->next) {
 		if (Q_stricmp(mh->name, name) == 0) {
+			R_SimplifyModel( tr.models[mh->handle] );	// the server may have loaded it
 			return mh->handle;
 		}
 	}
@@ -1336,6 +1342,9 @@ Ghoul2 Insert End
 
 			case MDXM_IDENT:
 				loaded = R_LoadMDXM( mod, buf, filename, bAlreadyCached );
+				if ( loaded ) {
+					R_SimplifyModel( mod );
+				}
 				break;
 
 			case MD3_IDENT:

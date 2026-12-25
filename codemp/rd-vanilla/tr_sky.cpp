@@ -23,6 +23,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 
 // tr_sky.c
 #include "tr_local.h"
+#include "tr_smp.h"
 
 #define SKY_SUBDIVISIONS		8
 #define HALF_SKY_SUBDIVISIONS	(SKY_SUBDIVISIONS/2)
@@ -798,7 +799,7 @@ void RB_StageIteratorSky( void )
 		return;
 	}
 
-	if (skyboxportal && !(backEnd.refdef.rdflags & RDF_SKYBOXPORTAL))
+	if (backSkyboxPortal && !(backEnd.refdef.rdflags & RDF_SKYBOXPORTAL))
 	{
 		return;
 	}

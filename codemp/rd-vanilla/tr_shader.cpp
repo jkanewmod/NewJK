@@ -24,6 +24,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // tr_shader.c -- this file deals with the parsing and definition of shaders
 
 #include "tr_local.h"
+#include "tr_smp.h"
 
 static char *s_shaderText;
 
@@ -154,7 +155,36 @@ static long generateHashValue( const char *fname, const int size ) {
 	return hash;
 }
 
+// the target with the lightmaps of the surfaces that use sh: their coordinates fit no others
+static shader_t *R_RemapTarget( shader_t *sh, shader_t *target ) {
+	if ( !Q_stricmp( sh->name, target->name ) ) {
+		return sh;	// back to the original
+	}
+
+	const int	lightmap = sh->lightmapIndex[0];
+	bool		usesLightmap = false;
+	for ( shader_t *other = hashTable[generateHashValue( target->name, FILE_HASH_SIZE )]; other; other = other->next ) {
+		if ( Q_stricmp( other->name, target->name ) ) {
+			continue;
+		}
+		if ( lightmap < 0 && other->lightmapIndex[0] == lightmap ) {
+			return other;
+		}
+		if ( other->lightmapIndex[0] >= 0 ) {
+			usesLightmap = true;
+		}
+	}
+	if ( lightmap < 0 || !usesLightmap ) {
+		return target;
+	}
+
+	shader_t *own = R_GetShaderByHandle( RE_RegisterShaderLightMap( target->name, sh->lightmapIndex, sh->styles ) );
+	return own == tr.defaultShader ? target : own;
+}
+
 void R_RemapShader(const char *shaderName, const char *newShaderName, const char *timeOffset) {
+	SMP_Sync();
+
 	char		strippedName[MAX_QPATH];
 	int			hash;
 	shader_t	*sh, *sh2;
@@ -187,10 +217,15 @@ void R_RemapShader(const char *shaderName, const char *newShaderName, const char
 	hash = generateHashValue(strippedName, FILE_HASH_SIZE);
 	for (sh = hashTable[hash]; sh; sh = sh->next) {
 		if (Q_stricmp(sh->name, strippedName) == 0) {
-			if (sh != sh2) {
-				sh->remappedShader = sh2;
+			shader_t *target = R_RemapTarget( sh, sh2 );
+
+			if (sh != target) {
+				sh->remappedShader = target;
 			} else {
 				sh->remappedShader = NULL;
+			}
+			if (timeOffset) {
+				target->timeOffset = atof(timeOffset);
 			}
 		}
 	}
@@ -1206,7 +1241,7 @@ static qboolean ParseStage( shaderStage_t *stage, const char **text )
 			else if ( !Q_stricmp( token, "$lightmap" ) )
 			{
 				stage->bundle[0].isLightmap = qtrue;
-				if ( shader.lightmapIndex[0] < 0 || shader.lightmapIndex[0] >= tr.numLightmaps )
+				if ( shader.lightmapIndex[0] < 0 || ( shader.lightmapIndex[0] >= tr.numLightmaps && shader.lightmapIndex[0] < MAX_LIGHTMAPS ) )
 				{
 #ifndef FINAL_BUILD
 					ri->Printf( PRINT_ALL, S_COLOR_RED"Lightmap requested but none available for shader %s\n", shader.name);
@@ -1300,6 +1335,7 @@ static qboolean ParseStage( shaderStage_t *stage, const char **text )
 			stage->bundle[0].videoMapHandle = ri->CIN_PlayCinematic( token, 0, 0, 256, 256, (CIN_loop | CIN_silent | CIN_shader));
 			if (stage->bundle[0].videoMapHandle != -1) {
 				stage->bundle[0].isVideoMap = qtrue;
+				shader.hasVideoMap = true;
 				assert (stage->bundle[0].videoMapHandle<NUM_SCRATCH_IMAGES);
 				stage->bundle[0].image = tr.scratchImage[stage->bundle[0].videoMapHandle];
 			}
@@ -2647,6 +2683,8 @@ Sets shader->sortedIndex
 ==============
 */
 static void SortNewShader( void ) {
+	SMP_Sync();
+
 	int		i;
 	float	sort;
 	shader_t	*newShader;
@@ -2670,6 +2708,91 @@ static void SortNewShader( void ) {
 	tr.sortedShaders[i+1] = newShader;
 }
 
+
+/*
+=========================
+SpriteMergeForShader
+
+Anything that reads the entity (other than its vertex colors) must not merge.
+Neither must multiple stages: merging draws stage 1 of all sprites before stage 2 of any.
+=========================
+*/
+static spriteMerge_t SpriteMergeForShader( const shader_t *sh ) {
+	bool usesTime = false;
+
+	if ( sh->sky || sh->numDeforms || sh->defaultShader || sh->numUnfoggedPasses > 1 ) {
+		return SPRITEMERGE_NEVER;
+	}
+
+	for ( int i = 0 ; i < sh->numUnfoggedPasses ; i++ ) {
+		const shaderStage_t *st = &sh->stages[i];
+
+		if ( !st->active ) {
+			break;
+		}
+		if ( st->ss && st->ss->surfaceSpriteType ) {
+			return SPRITEMERGE_NEVER;
+		}
+
+		switch ( st->rgbGen ) {
+		case CGEN_IDENTITY_LIGHTING:
+		case CGEN_IDENTITY:
+		case CGEN_EXACT_VERTEX:
+		case CGEN_VERTEX:
+		case CGEN_ONE_MINUS_VERTEX:
+		case CGEN_CONST:
+			break;
+		case CGEN_WAVEFORM:
+			usesTime = true;
+			break;
+		default:
+			return SPRITEMERGE_NEVER;
+		}
+
+		switch ( st->alphaGen ) {
+		case AGEN_IDENTITY:
+		case AGEN_SKIP:
+		case AGEN_VERTEX:
+		case AGEN_ONE_MINUS_VERTEX:
+		case AGEN_CONST:
+			break;
+		case AGEN_WAVEFORM:
+			usesTime = true;
+			break;
+		default:
+			return SPRITEMERGE_NEVER;
+		}
+
+		for ( int b = 0 ; b < NUM_TEXTURE_BUNDLES ; b++ ) {
+			const textureBundle_t *bundle = &st->bundle[b];
+
+			if ( !bundle->image ) {
+				continue;
+			}
+			if ( bundle->isVideoMap || bundle->isLightmap || bundle->tcGen != TCGEN_TEXTURE ) {
+				return SPRITEMERGE_NEVER;
+			}
+			if ( bundle->numImageAnimations > 1 ) {
+				usesTime = true;
+			}
+			for ( int t = 0 ; t < bundle->numTexMods ; t++ ) {
+				switch ( bundle->texMods[t].type ) {
+				case TMOD_NONE:
+				case TMOD_TRANSFORM:
+				case TMOD_SCALE:
+					break;
+				case TMOD_ENTITY_TRANSLATE:
+					return SPRITEMERGE_NEVER;
+				default:
+					usesTime = true;
+					break;
+				}
+			}
+		}
+	}
+
+	return usesTime ? SPRITEMERGE_SAMETIME : SPRITEMERGE_ALWAYS;
+}
 
 /*
 ====================
@@ -2727,6 +2850,8 @@ static shader_t *GeneratePermanentShader( void ) {
 			}
 		}
 	}
+
+	newShader->spriteMerge = SpriteMergeForShader( newShader );
 
 	SortNewShader();
 
@@ -2852,6 +2977,16 @@ static int VertexLightingCollapse( void ) {
 	return finalstagenum;
 }
 #endif
+
+// a layer that only adds shine to a skin or saber hilt; r_potato leaves those out
+static bool R_IsShine( const shaderStage_t *pStage ) {
+	if ( Q_stricmpn( shader.name, "models/players/", 15 ) && ( Q_stricmpn( shader.name, "models/weapons2/", 16 ) || !Q_stristr( shader.name, "saber" ) ) ) {
+		return false;
+	}
+	return ( pStage->bundle[0].tcGen == TCGEN_ENVIRONMENT_MAPPED || pStage->alphaGen == AGEN_LIGHTING_SPECULAR ) && !pStage->glow
+		&& pStage->rgbGen != CGEN_ENTITY && pStage->rgbGen != CGEN_LIGHTING_DIFFUSE_ENTITY
+		&& ( pStage->stateBits & GLS_DSTBLEND_BITS ) == GLS_DSTBLEND_ONE;
+}
 
 /*
 =========================
@@ -2979,8 +3114,11 @@ static shader_t *FinishShader( void ) {
 
 		//
 		// ditch this stage if it's detail and detail textures are disabled
+		// (r_potato keeps them on models, which use them for team colors)
 		//
-		if ( pStage->isDetail && !r_detailTextures->integer ) {
+		if ( ( pStage->isDetail && ( !r_detailTextures->integer
+			|| ( r_potato->integer && shader.lightmapIndex[0] >= 0 ) ) )
+			|| ( stage && r_potato->integer && R_IsShine( pStage ) ) ) {
 			int index;
 
 			for ( index=stage+1; index<MAX_SHADER_STAGES; index++ ) {
@@ -3346,6 +3484,9 @@ static inline const int *R_FindLightmap( const int *lightmapIndex )
 	// don't bother with vertex lighting
 	if( *lightmapIndex < 0 )
 		return lightmapIndex;
+
+	if( *lightmapIndex >= MAX_LIGHTMAPS )	// a sheet
+		return *lightmapIndex < MAX_LIGHTMAPS + MAX_LIGHTMAP_SHEETS && tr.lightmaps[ *lightmapIndex ] ? lightmapIndex : lightmapsVertex;
 
 	// does this lightmap already exist?
 	if( *lightmapIndex < tr.numLightmaps && tr.lightmaps[ *lightmapIndex ] != NULL )

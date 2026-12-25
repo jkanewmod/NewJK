@@ -76,7 +76,6 @@ unsigned long sys_timeBase = 0;
      0x7fffffff ms - ~24 days
    although timeval:tv_usec is an int, I'm not sure wether it is actually used as an unsigned int
      (which would affect the wrap period) */
-int curtime;
 int Sys_Milliseconds (bool baseTime)
 {
 	struct timeval tp;
@@ -89,7 +88,8 @@ int Sys_Milliseconds (bool baseTime)
 		return tp.tv_usec/1000;
 	}
 
-	curtime = (tp.tv_sec - sys_timeBase)*1000 + tp.tv_usec/1000;
+	// a local: the renderer's thread calls this too
+	int curtime = (tp.tv_sec - sys_timeBase)*1000 + tp.tv_usec/1000;
 
     static int sys_timeBase = curtime;
 	if (!baseTime)

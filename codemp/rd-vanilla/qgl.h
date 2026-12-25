@@ -359,18 +359,12 @@ extern PFNGLBLENDCOLORPROC qglBlendColor;	// constant blend color, for the entit
 #define qglTexGeniv glTexGeniv
 #define qglTexImage1D glTexImage1D
 #define qglTexImage2D glTexImage2D
-#if defined(__APPLE__)
-#define qglTexImage3D glTexImage3D
-#endif
 #define qglTexParameterf glTexParameterf
 #define qglTexParameterfv glTexParameterfv
 #define qglTexParameteri glTexParameteri
 #define qglTexParameteriv glTexParameteriv
 #define qglTexSubImage1D glTexSubImage1D
 #define qglTexSubImage2D glTexSubImage2D
-#if defined(__APPLE__)
-#define qglTexSubImage3D glTexSubImage3D
-#endif
 #define qglTranslated glTranslated
 #define qglTranslatef glTranslatef
 #define qglVertex2d glVertex2d
@@ -403,10 +397,6 @@ extern PFNGLBLENDCOLORPROC qglBlendColor;	// constant blend color, for the entit
 extern PFNGLACTIVETEXTUREARBPROC qglActiveTextureARB;
 extern PFNGLCLIENTACTIVETEXTUREARBPROC qglClientActiveTextureARB;
 extern PFNGLMULTITEXCOORD2FARBPROC qglMultiTexCoord2fARB;
-#if !defined(__APPLE__)
-extern PFNGLTEXIMAGE3DPROC qglTexImage3D;
-extern PFNGLTEXSUBIMAGE3DPROC qglTexSubImage3D;
-#endif
 
 extern PFNGLCOMBINERPARAMETERFVNVPROC qglCombinerParameterfvNV;
 extern PFNGLCOMBINERPARAMETERIVNVPROC qglCombinerParameterivNV;
@@ -443,5 +433,6 @@ extern PFNGLGETPROGRAMIVARBPROC qglGetProgramivARB;
 extern PFNGLGETPROGRAMSTRINGARBPROC qglGetProgramStringARB;
 extern PFNGLISPROGRAMARBPROC qglIsProgramARB;
 
+extern PFNGLDRAWRANGEELEMENTSPROC qglDrawRangeElements;
 extern PFNGLLOCKARRAYSEXTPROC qglLockArraysEXT;
 extern PFNGLUNLOCKARRAYSEXTPROC qglUnlockArraysEXT;

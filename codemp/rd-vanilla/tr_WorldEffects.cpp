@@ -33,6 +33,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // Includes
 ////////////////////////////////////////////////////////////////////////////////////////
 #include "tr_local.h"
+#include "tr_smp.h"
 #include "tr_WorldEffects.h"
 
 #include "Ravl/CVec.h"
@@ -1355,9 +1356,10 @@ void R_ShutdownWorldEffects(void)
 void RB_RenderWorldEffects(void)
 {
 	if (!tr.world ||
-		(tr.refdef.rdflags & RDF_NOWORLDMODEL) ||
+		(backEnd.refdef.rdflags & RDF_NOWORLDMODEL) ||
 		(backEnd.refdef.rdflags & RDF_SKYBOXPORTAL) ||
-		!mParticleClouds.size())
+		!mParticleClouds.size() ||
+		r_potato->integer)
 	{	//  no world rendering or no world or no particle clouds
 		return;
 	}
@@ -1465,6 +1467,7 @@ qboolean WE_ParseVector( const char **text, int count, float *v ) {
 
 void RE_WorldEffectCommand(const char *command)
 {
+	SMP_Sync();
 	if ( !command )
 	{
 		return;

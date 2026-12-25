@@ -24,6 +24,9 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // tr_shade_calc.c
 
 #include "tr_local.h"
+#if defined(__SSE2__) || defined(_M_X64) || defined(_M_IX86)
+#include <emmintrin.h>
+#endif
 #include "../rd-common/tr_common.h"
 
 
@@ -940,7 +943,7 @@ void RB_CalcFogTexCoords( float *st ) {
 */
 void RB_CalcEnvironmentTexCoords( float *st )
 {
-	int			i;
+	int			i = 0;
 	float		*v, *normal;
 	vec3_t		viewer, reflected;
 	float		d;
@@ -948,7 +951,37 @@ void RB_CalcEnvironmentTexCoords( float *st )
 	v = tess.xyz[0];
 	normal = tess.normal[0];
 
-	for (i = 0 ; i < tess.numVertexes ; i++, v += 4, normal += 4, st += 2 )
+#if defined(__SSE2__) || defined(_M_X64) || defined(_M_IX86)
+	const __m128 originX = _mm_set1_ps( backEnd.ori.viewOrigin[0] ), originY = _mm_set1_ps( backEnd.ori.viewOrigin[1] ), originZ = _mm_set1_ps( backEnd.ori.viewOrigin[2] );
+	const __m128 half = _mm_set1_ps( 0.5f );
+
+	// four at a time, the same steps as below
+	for ( ; i + 4 <= tess.numVertexes ; i += 4, v += 16, normal += 16, st += 8 )
+	{
+		__m128 x = _mm_loadu_ps( v ), y = _mm_loadu_ps( v + 4 ), z = _mm_loadu_ps( v + 8 ), w = _mm_loadu_ps( v + 12 );
+		__m128 nx = _mm_loadu_ps( normal ), ny = _mm_loadu_ps( normal + 4 ), nz = _mm_loadu_ps( normal + 8 ), nw = _mm_loadu_ps( normal + 12 );
+		_MM_TRANSPOSE4_PS( x, y, z, w );
+		_MM_TRANSPOSE4_PS( nx, ny, nz, nw );
+		x = _mm_sub_ps( originX, x );
+		y = _mm_sub_ps( originY, y );
+		z = _mm_sub_ps( originZ, z );
+
+		// VectorNormalizeFast
+		const __m128 lengthSq = _mm_add_ps( _mm_add_ps( _mm_mul_ps( x, x ), _mm_mul_ps( y, y ) ), _mm_mul_ps( z, z ) );
+		__m128 inv = _mm_castsi128_ps( _mm_sub_epi32( _mm_set1_epi32( 0x5f3759df ), _mm_srai_epi32( _mm_castps_si128( lengthSq ), 1 ) ) );
+		inv = _mm_mul_ps( inv, _mm_sub_ps( _mm_set1_ps( 1.5f ), _mm_mul_ps( _mm_mul_ps( _mm_mul_ps( lengthSq, half ), inv ), inv ) ) );
+		x = _mm_mul_ps( x, inv );
+		y = _mm_mul_ps( y, inv );
+		z = _mm_mul_ps( z, inv );
+
+		const __m128 dot = _mm_add_ps( _mm_add_ps( _mm_mul_ps( nx, x ), _mm_mul_ps( ny, y ) ), _mm_mul_ps( nz, z ) );
+		const __m128 s = _mm_add_ps( half, _mm_mul_ps( _mm_sub_ps( _mm_mul_ps( _mm_add_ps( ny, ny ), dot ), y ), half ) );
+		const __m128 t = _mm_sub_ps( half, _mm_mul_ps( _mm_sub_ps( _mm_mul_ps( _mm_add_ps( nz, nz ), dot ), z ), half ) );
+		_mm_storeu_ps( st, _mm_unpacklo_ps( s, t ) );
+		_mm_storeu_ps( st + 4, _mm_unpackhi_ps( s, t ) );
+	}
+#endif
+	for ( ; i < tess.numVertexes ; i++, v += 4, normal += 4, st += 2 )
 	{
 		VectorSubtract (backEnd.ori.viewOrigin, v, viewer);
 		VectorNormalizeFast (viewer);
@@ -1090,58 +1123,49 @@ void RB_CalcRotateTexCoords( float degsPerSecond, float *st )
 vec3_t lightOrigin = { -960, 1980, 96 };		// FIXME: track dynamically
 
 void RB_CalcSpecularAlpha( unsigned char *alphas ) {
-	int			i;
-	float		*v, *normal;
-	vec3_t		viewer,  reflected;
-	float		l, d;
-	int			b;
-	vec3_t		lightDir;
-	int			numVertexes;
+	const trRefEntity_t	*ent = backEnd.currentEntity;
+	const qboolean		isModel = (qboolean)( ent && ( ent->e.hModel || ent->e.ghoul2 ) );	// models use the world's light
+	const int			numVertexes = tess.numVertexes;
+	const float			*v = tess.xyz[0];
+	const float			*normal = tess.normal[0];
+	const float			origin[3] = { backEnd.ori.viewOrigin[0], backEnd.ori.viewOrigin[1], backEnd.ori.viewOrigin[2] };
+	vec3_t				lightDir = { 0.0f, 0.0f, 0.0f };
 
-	v = tess.xyz[0];
-	normal = tess.normal[0];
+	if ( isModel ) {
+		VectorCopy( ent->lightDir, lightDir );
+	}
 
 	alphas += 3;
-
-	numVertexes = tess.numVertexes;
-	for (i = 0 ; i < numVertexes ; i++, v += 4, normal += 4, alphas += 4) {
-		float ilength;
-
-		if (backEnd.currentEntity &&
-			(backEnd.currentEntity->e.hModel||backEnd.currentEntity->e.ghoul2) )	//this is a model so we can use world lights instead fake light
-		{
-			VectorCopy (backEnd.currentEntity->lightDir, lightDir);
-		} else {
+	for ( int i = 0 ; i < numVertexes ; i++, v += 4, normal += 4, alphas += 4 ) {
+		if ( !isModel ) {
 			VectorSubtract( lightOrigin, v, lightDir );
 			VectorNormalizeFast( lightDir );
 		}
-		// calculate the specular color
-		d = 2 * DotProduct (normal, lightDir);
 
 		// we don't optimize for the d < 0 case since this tends to
 		// cause visual artifacts such as faceted "snapping"
-		reflected[0] = normal[0]*d - lightDir[0];
-		reflected[1] = normal[1]*d - lightDir[1];
-		reflected[2] = normal[2]*d - lightDir[2];
+		const float		d = 2 * DotProduct( normal, lightDir );
+		const float		reflected[3] = { normal[0]*d - lightDir[0], normal[1]*d - lightDir[1], normal[2]*d - lightDir[2] };
+		const float		viewer[3] = { origin[0] - v[0], origin[1] - v[1], origin[2] - v[2] };
+		const float		lengthSquared = DotProduct( viewer, viewer );
+		byteAlias_t		t;
 
-		VectorSubtract (backEnd.ori.viewOrigin, v, viewer);
-		ilength = Q_rsqrt( DotProduct( viewer, viewer ) );
-		l = DotProduct (reflected, viewer);
-		l *= ilength;
+		// Q_rsqrt, inlined
+		t.f = lengthSquared;
+		t.i = 0x5f3759df - ( t.i >> 1 );
+		t.f = t.f * ( 1.5f - ( lengthSquared * 0.5f * t.f * t.f ) );
 
-		if (l < 0) {
-			b = 0;
+		float l = DotProduct( reflected, viewer ) * t.f;
+
+		if ( l < 0 ) {
+			*alphas = 0;
 		} else {
 			l = l*l;
 			l = l*l;
-			b = l * 255;
-			if (b > 255) {
-				b = 255;
-			}
+			*alphas = Q_min( 255, (int)( l * 255 ) );
 		}
-
-		*alphas = b;
 	}
+
 }
 
 /*
@@ -1151,52 +1175,48 @@ void RB_CalcSpecularAlpha( unsigned char *alphas ) {
 */
 void RB_CalcDiffuseColor( unsigned char *colors )
 {
-	int				i, j;
-	float			*v, *normal;
-	float			incoming;
-	trRefEntity_t	*ent;
-	int				ambientLightInt;
-	vec3_t			ambientLight;
-	vec3_t			lightDir;
-	vec3_t			directedLight;
-	int				numVertexes;
+	const trRefEntity_t	*ent = backEnd.currentEntity;
+	const int			ambientLightInt = ent->ambientLightInt;
+	const int			numVertexes = tess.numVertexes;
+	const float			lightDir[3] = { ent->lightDir[0], ent->lightDir[1], ent->lightDir[2] };
+	const float			*normal = tess.normal[0];
+	int					*out = (int *)colors;
 
-	ent = backEnd.currentEntity;
-	ambientLightInt = ent->ambientLightInt;
-	VectorCopy( ent->ambientLight, ambientLight );
-	VectorCopy( ent->directedLight, directedLight );
-	VectorCopy( ent->lightDir, lightDir );
+#if defined(__SSE2__) || defined(_M_X64) || defined(_M_IX86)
+	const __m128	ambient = _mm_setr_ps( ent->ambientLight[0], ent->ambientLight[1], ent->ambientLight[2], 255.0f );
+	const __m128	directed = _mm_setr_ps( ent->directedLight[0], ent->directedLight[1], ent->directedLight[2], 0.0f );
 
-	v = tess.xyz[0];
-	normal = tess.normal[0];
+	for ( int i = 0 ; i < numVertexes ; i++, normal += 4 ) {
+		const float incoming = DotProduct( normal, lightDir );
 
-	numVertexes = tess.numVertexes;
-	for (i = 0 ; i < numVertexes ; i++, v += 4, normal += 4) {
-		incoming = DotProduct (normal, lightDir);
 		if ( incoming <= 0 ) {
-			*(int *)&colors[i*4] = ambientLightInt;
+			out[i] = ambientLightInt;
 			continue;
 		}
-		j = Q_ftol( ambientLight[0] + incoming * directedLight[0] );
-		if ( j > 255 ) {
-			j = 255;
-		}
-		colors[i*4+0] = j;
 
-		j = Q_ftol( ambientLight[1] + incoming * directedLight[1] );
-		if ( j > 255 ) {
-			j = 255;
-		}
-		colors[i*4+1] = j;
+		// the packs clamp to 255
+		__m128i color = _mm_cvttps_epi32( _mm_add_ps( ambient, _mm_mul_ps( _mm_set1_ps( incoming ), directed ) ) );
+		color = _mm_packs_epi32( color, color );
+		out[i] = _mm_cvtsi128_si32( _mm_packus_epi16( color, color ) );
+	}
+#else
+	const float	ambient[3] = { ent->ambientLight[0], ent->ambientLight[1], ent->ambientLight[2] };
+	const float	directed[3] = { ent->directedLight[0], ent->directedLight[1], ent->directedLight[2] };
 
-		j = Q_ftol( ambientLight[2] + incoming * directedLight[2] );
-		if ( j > 255 ) {
-			j = 255;
-		}
-		colors[i*4+2] = j;
+	for ( int i = 0 ; i < numVertexes ; i++, normal += 4 ) {
+		const float incoming = DotProduct( normal, lightDir );
 
+		if ( incoming <= 0 ) {
+			out[i] = ambientLightInt;
+			continue;
+		}
+		for ( int j = 0 ; j < 3 ; j++ ) {
+			colors[i*4+j] = Q_min( 255, Q_ftol( ambient[j] + incoming * directed[j] ) );
+		}
 		colors[i*4+3] = 255;
 	}
+#endif
+
 }
 
 /*

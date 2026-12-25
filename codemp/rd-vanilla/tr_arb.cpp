@@ -116,9 +116,17 @@ END";
 
 static const char *gammaCorrectPxShader =
 "!!ARBfp1.0\
-TEMP r0;\
+TEMP r0, r1, r2, r3;\
+PARAM toTexel = { 0.99609375, 0.001953125, 0, 1 };\
 TEX r0, fragment.texcoord[0], texture[0], RECT;\
-TEX result.color, r0, texture[1], 3D;\
+MAD r0, r0, toTexel.x, toTexel.y;\
+TEX r1, r0.x, texture[1], 2D;\
+TEX r2, r0.y, texture[1], 2D;\
+TEX r3, r0.z, texture[1], 2D;\
+MOV result.color.x, r1.x;\
+MOV result.color.y, r2.x;\
+MOV result.color.z, r3.x;\
+MOV result.color.w, toTexel.w;\
 END";
 /***********************************************************************************************************/
 

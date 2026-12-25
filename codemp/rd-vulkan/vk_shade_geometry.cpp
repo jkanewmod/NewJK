@@ -2969,7 +2969,7 @@ void RB_StageIteratorGeneric( void )
 	}
 
 	// Now check for surfacesprites.
-	if ( r_surfaceSprites->integer && !vk.vboWorldActive )
+	if ( r_surfaceSprites->integer && !r_potato->integer && !vk.vboWorldActive )
 	{
 		qboolean ssFound = qfalse;
 

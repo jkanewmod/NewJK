@@ -23,6 +23,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 
 // tr_image.c
 #include "tr_local.h"
+#include "tr_smp.h"
 #include "../rd-common/tr_common.h"
 #include "glext.h"
 
@@ -64,12 +65,20 @@ textureMode_t modes[] = {
 
 static const size_t numTextureModes = ARRAY_LEN(modes);
 
+float R_TextureAnisotropy( void ) {
+	const float value = r_ext_texture_filter_anisotropic->value;
+
+	return r_potato->integer ? Q_min( value, 2.0f ) : value;
+}
+
 /*
 ===============
 GL_TextureMode
 ===============
 */
 void GL_TextureMode( const char *string ) {
+	SMP_Sync();
+
 	size_t	i;
 	image_t	*glt;
 
@@ -104,8 +113,8 @@ void GL_TextureMode( const char *string ) {
 			qglTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, gl_filter_max);
 
 			if(glConfig.maxTextureFilterAnisotropy>0) {
-				if(r_ext_texture_filter_anisotropic->integer>1) {
-					qglTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, r_ext_texture_filter_anisotropic->value);
+				if((int)R_TextureAnisotropy()>1) {
+					qglTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, R_TextureAnisotropy());
 				} else {
 					qglTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, 1.0f);
 				}
@@ -552,6 +561,7 @@ image_t *R_Images_GetNextIteration(void)
 //
 static void R_Images_DeleteImageContents( image_t *pImage )
 {
+	SMP_Sync();
 	assert(pImage);	// should never be called with NULL
 	if (pImage)
 	{
@@ -764,9 +774,9 @@ done:
 	{
 		qglTexParameterf(uiTarget, GL_TEXTURE_MIN_FILTER, gl_filter_min);
 		qglTexParameterf(uiTarget, GL_TEXTURE_MAG_FILTER, gl_filter_max);
-		if(r_ext_texture_filter_anisotropic->integer>1 && glConfig.maxTextureFilterAnisotropy>0)
+		if((int)R_TextureAnisotropy()>1 && glConfig.maxTextureFilterAnisotropy>0)
 		{
-			qglTexParameterf( GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, r_ext_texture_filter_anisotropic->value );
+			qglTexParameterf( GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, R_TextureAnisotropy() );
 		}
 	}
 	else
@@ -780,6 +790,7 @@ done:
 
 static void GL_ResetBinds(void)
 {
+	SMP_Sync();
 	memset( glState.currenttextures, 0, sizeof( glState.currenttextures ) );
 	if ( qglActiveTextureARB ) {
 		GL_SelectTexture( 1 );
@@ -989,6 +1000,7 @@ This is the only way any image_t are created
 image_t *R_CreateImage( const char *name, const byte *pic, int width, int height,
 					   GLenum format, qboolean mipmap, qboolean allowPicmip, qboolean allowTC, int glWrapClampMode, bool bRectangle, bool mip2D )
 {
+	SMP_Sync();
 	image_t		*image;
 	qboolean	isLightmap = qfalse;
 
@@ -1367,7 +1379,7 @@ void R_CreateBuiltinImages( void ) {
 	// Create the scene image. - AReis
 	tr.sceneImage = 1024 + giTextureBindNum++;
 	qglBindTexture( GL_TEXTURE_RECTANGLE_ARB, tr.sceneImage );
-	qglTexImage2D( GL_TEXTURE_RECTANGLE_ARB, 0, GL_RGBA16, glConfig.vidWidth, glConfig.vidHeight, 0, GL_RGB, GL_FLOAT, 0 );
+	qglTexImage2D( GL_TEXTURE_RECTANGLE_ARB, 0, GL_RGBA8, glConfig.vidWidth, glConfig.vidHeight, 0, GL_RGB, GL_FLOAT, 0 );
 	qglTexParameteri( GL_TEXTURE_RECTANGLE_ARB, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
 	qglTexParameteri( GL_TEXTURE_RECTANGLE_ARB, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
 	qglTexParameteri( GL_TEXTURE_RECTANGLE_ARB, GL_TEXTURE_WRAP_S, GL_CLAMP );
@@ -1393,16 +1405,15 @@ void R_CreateBuiltinImages( void ) {
 
 	if ( glConfigExt.doGammaCorrectionWithShaders )
 	{
-		qglEnable( GL_TEXTURE_3D );
 		tr.gammaCorrectLUTImage = 1024 + giTextureBindNum++;
-		qglBindTexture(GL_TEXTURE_3D, tr.gammaCorrectLUTImage);
-		qglTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, 64, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-		qglTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-		qglTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-		qglTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-		qglTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
-		qglTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-		qglDisable(GL_TEXTURE_3D);
+		qglBindTexture(GL_TEXTURE_2D, tr.gammaCorrectLUTImage);
+		qglTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, 256, 1, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
+		qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		qglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		qglBindTexture(GL_TEXTURE_2D, 0);
+		glState.currenttextures[glState.currenttmu] = 0;
 	}
 
 	qglEnable(GL_TEXTURE_2D);
@@ -1515,6 +1526,7 @@ void R_SetColorMappings( void ) {
 
 void R_SetGammaCorrectionLUT()
 {
+	SMP_Sync();
 	if ( glConfigExt.doGammaCorrectionWithShaders )
 	{
 		int inf;
@@ -1536,26 +1548,21 @@ void R_SetGammaCorrectionLUT()
 			gammaCorrected[i] = Com_Clampi(0, 255, inf << shift);
 		}
 
-		byte *lutTable = (byte *)ri->Hunk_AllocateTempMemory(64 * 64 * 64 * 3);
-		byte *write = lutTable;
-		for ( int z = 0; z < 64; z++ )
+		// the 64 steps read with linear filtering
+		byte lutTable[256][3];
+		for ( int i = 0; i < 256; i++ )
 		{
-			for ( int y = 0; y < 64; y++ )
-			{
-				for ( int x = 0; x < 64; x++ )
-				{
-					*write++ = gammaCorrected[x];
-					*write++ = gammaCorrected[y];
-					*write++ = gammaCorrected[z];
-				}
-			}
+			const float pos = Com_Clamp( 0.0f, 63.0f, i / 255.0f * 64.0f - 0.5f );
+			const int step = Q_min( (int)pos, 62 );
+			const float value = gammaCorrected[step] + ( gammaCorrected[step + 1] - gammaCorrected[step] ) * ( pos - step );
+
+			lutTable[i][0] = lutTable[i][1] = lutTable[i][2] = (byte)( value + 0.5f );
 		}
 
-		qglBindTexture(GL_TEXTURE_3D, tr.gammaCorrectLUTImage);
+		qglBindTexture(GL_TEXTURE_2D, tr.gammaCorrectLUTImage);
+		glState.currenttextures[glState.currenttmu] = tr.gammaCorrectLUTImage;
 		qglPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-		qglTexSubImage3D(GL_TEXTURE_3D, 0, 0, 0, 0, 64, 64, 64, GL_RGB, GL_UNSIGNED_BYTE, lutTable);
-
-		ri->Hunk_FreeTempMemory(lutTable);
+		qglTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 1, GL_RGB, GL_UNSIGNED_BYTE, lutTable);
 	}
 }
 

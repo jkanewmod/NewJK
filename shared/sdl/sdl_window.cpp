@@ -28,6 +28,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "sdl_icon.h"
 #include "ui/ui_public.h"
 #ifdef _WIN32
+#include <windows.h>
 #include <ShellScalingApi.h>
 #endif
 
@@ -192,6 +193,21 @@ static void WIN_GetDrawableSize( window_t *window )
 		window->drawableWidth = w;
 		window->drawableHeight = h;
 	}
+}
+
+qboolean WIN_GL_MakeCurrent( qboolean current )
+{
+	return (qboolean)( SDL_GL_MakeCurrent( screen, current ? opengl_context : NULL ) == 0 );
+}
+
+void WIN_GL_Swap( void )
+{
+	SDL_GL_SwapWindow( screen );
+}
+
+qboolean WIN_ChangesPending( void )
+{
+	return (qboolean)( r_swapInterval->modified || r_fullscreen->modified );
 }
 
 void WIN_Present( window_t *window )
@@ -1004,7 +1020,11 @@ static qboolean GLimp_StartDriverAndSetMode(glconfig_t *glConfig, const windowDe
 	{
 		const char *driverName;
 #ifdef _WIN32
-		SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE);
+		// not in Windows 7
+		static HMODULE shcore = LoadLibraryA( "shcore.dll" );
+		decltype( SetProcessDpiAwareness ) *setDpiAwareness = shcore ? (decltype( SetProcessDpiAwareness ) *)GetProcAddress( shcore, "SetProcessDpiAwareness" ) : NULL;
+		if (setDpiAwareness)
+			setDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE);
 #endif
 		if (SDL_Init(SDL_INIT_VIDEO) == -1)
 		{

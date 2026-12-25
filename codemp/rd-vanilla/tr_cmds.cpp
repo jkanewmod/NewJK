@@ -22,6 +22,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 */
 
 #include "tr_local.h"
+#include "tr_smp.h"
 
 
 /*
@@ -53,10 +54,10 @@ void R_PerformanceCounters( void ) {
 
 	if (r_speeds->integer == 1) {
 		const float texSize = R_SumOfUsedImages( qfalse )/(8*1048576.0f)*(r_texturebits->integer?r_texturebits->integer:glConfig.colorBits);
-		ri->Printf( PRINT_ALL,  "%i/%i shdrs/srfs %i leafs %i vrts %i/%i tris %.2fMB tex %.2f dc\n",
+		ri->Printf( PRINT_ALL,  "%i/%i shdrs/srfs %i leafs %i vrts %i/%i tris %.2fMB tex %.2f dc %i draws\n",
 			backEnd.pc.c_shaders, backEnd.pc.c_surfaces, tr.pc.c_leafs, backEnd.pc.c_vertexes,
 			backEnd.pc.c_indexes/3, backEnd.pc.c_totalIndexes/3,
-			texSize, backEnd.pc.c_overDraw / (float)(glConfig.vidWidth * glConfig.vidHeight) );
+			texSize, backEnd.pc.c_overDraw / (float)(glConfig.vidWidth * glConfig.vidHeight), backEnd.pc.c_draws );
 	} else if (r_speeds->integer == 2) {
 		ri->Printf( PRINT_ALL,  "(patch) %i sin %i sclip  %i sout %i bin %i bclip %i bout\n",
 			tr.pc.c_sphere_cull_patch_in, tr.pc.c_sphere_cull_patch_clip, tr.pc.c_sphere_cull_patch_out,
@@ -100,11 +101,17 @@ void R_PerformanceCounters( void ) {
 R_IssueRenderCommands
 ====================
 */
-extern std::vector<trRefEntity_t *> forceWhiteEnts;
-extern std::vector<FullbrightEnt> fullbrightPlayers;
-extern std::vector<FullbrightEnt> fullbrightEnts;
 void R_IssueRenderCommands( qboolean runPerformanceCounters ) {
 	renderCommandList_t	*cmdList;
+
+	const bool handOver = runPerformanceCounters && SMP_CanHandOver();
+
+	if ( handOver ) {
+		SMP_Wait();
+	} else {
+		SMP_Sync();
+	}
+	R_HandOverFrame();
 
 	cmdList = &backEndData->commands;
 	assert(cmdList);
@@ -115,10 +122,20 @@ void R_IssueRenderCommands( qboolean runPerformanceCounters ) {
 	// clear it out, in case this is a sync and not a buffer flip
 	cmdList->used = 0;
 
+	if ( SMP_ErrorPending() ) {
+		R_FrameDrawn();
+		SMP_RaiseError();
+	}
+
 	// at this point, the back end thread is idle, so it is ok
 	// to look at it's performance counters
 	if ( runPerformanceCounters ) {
 		R_PerformanceCounters();
+	}
+
+	if ( handOver ) {
+		SMP_Go( cmdList->cmds );
+		return;
 	}
 
 	// actually start the commands going
@@ -127,16 +144,7 @@ void R_IssueRenderCommands( qboolean runPerformanceCounters ) {
 		RB_ExecuteRenderCommands( cmdList->cmds );
 	}
 
-	for (auto &x : fullbrightEnts) {
-		VectorCopy(x.ambientLight, x.ent->ambientLight);
-		VectorCopy(x.directedLight, x.ent->directedLight);
-		VectorCopy(x.lightDir, x.ent->lightDir);
-		x.ent->ambientLightInt = x.ambientLightInt;
-	}
-	fullbrightEnts.clear();
-
-	forceWhiteEnts.clear();
-	fullbrightPlayers.clear();
+	R_FrameDrawn();
 }
 
 
@@ -253,6 +261,9 @@ void RE_StretchPic ( float x, float y, float w, float h,
 	}
 	cmd->commandId = RC_STRETCH_PIC;
 	cmd->shader = R_GetShaderByHandle( hShader );
+	if ( R_ShaderPlaysVideo( cmd->shader ) ) {
+		SMP_DrawOnOneCore();
+	}
 	cmd->x = x;
 	cmd->y = y;
 	cmd->w = w;
@@ -278,6 +289,9 @@ void RE_RotatePic ( float x, float y, float w, float h,
 	}
 	cmd->commandId = RC_ROTATE_PIC;
 	cmd->shader = R_GetShaderByHandle( hShader );
+	if ( R_ShaderPlaysVideo( cmd->shader ) ) {
+		SMP_DrawOnOneCore();
+	}
 	cmd->x = x;
 	cmd->y = y;
 	cmd->w = w;
@@ -304,6 +318,9 @@ void RE_RotatePic2 ( float x, float y, float w, float h,
 	}
 	cmd->commandId = RC_ROTATE_PIC2;
 	cmd->shader = R_GetShaderByHandle( hShader );
+	if ( R_ShaderPlaysVideo( cmd->shader ) ) {
+		SMP_DrawOnOneCore();
+	}
 	cmd->x = x;
 	cmd->y = y;
 	cmd->w = w;
@@ -336,6 +353,7 @@ void RE_RenderAutoMap(void)
 		return;
 	}
 	cmd->commandId = RC_AUTO_MAP;
+	SMP_DrawOnOneCore();
 }
 
 /*
@@ -352,7 +370,6 @@ void RE_BeginFrame( stereoFrame_t stereoFrame ) {
 	if ( !tr.registered ) {
 		return;
 	}
-	glState.finishCalled = qfalse;
 
 	tr.frameCount++;
 	tr.frameSceneNum = 0;
@@ -398,11 +415,12 @@ void RE_BeginFrame( stereoFrame_t stereoFrame ) {
 	//
 	// texturemode stuff
 	//
-	if ( r_textureMode->modified || r_ext_texture_filter_anisotropic->modified) {
+	if ( r_textureMode->modified || r_ext_texture_filter_anisotropic->modified || r_potato->modified) {
 		R_IssuePendingRenderCommands();
 		GL_TextureMode( r_textureMode->string );
 		r_textureMode->modified = qfalse;
 		r_ext_texture_filter_anisotropic->modified = qfalse;
+		r_potato->modified = qfalse;
 	}
 
 	//
@@ -480,16 +498,23 @@ void RE_EndFrame( int *frontEndMsec, int *backEndMsec ) {
 
 	// use the other buffers next frame, because another CPU
 	// may still be rendering into the current ones
+	if ( SMP_Active() ) {
+		smpFrame ^= 1;
+		backEndData = backEndDataBuffers[smpFrame];
+	}
 	R_InitNextFrame();
+	SMP_Update();
 
 	if ( frontEndMsec ) {
 		*frontEndMsec = tr.frontEndMsec;
 	}
 	tr.frontEndMsec = 0;
 	if ( backEndMsec ) {
-		*backEndMsec = backEnd.pc.msec;
+		*backEndMsec = SMP_Active() ? 0 : backEnd.pc.msec;
 	}
-	backEnd.pc.msec = 0;
+	if ( !SMP_Active() ) {
+		backEnd.pc.msec = 0;
+	}
 }
 
 /*
@@ -509,6 +534,7 @@ void RE_TakeVideoFrame( int width, int height, byte *captureBuffer, byte *encode
 		return;
 
 	cmd->commandId = RC_VIDEOFRAME;
+	SMP_DrawOnOneCore();
 
 	cmd->width = width;
 	cmd->height = height;

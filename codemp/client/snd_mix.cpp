@@ -30,6 +30,10 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include <sstream>
 #include <map>
 #include <memory>
+#if defined(__SSE2__) || defined(_M_X64) || defined(_M_IX86)
+#define SND_MIX_SSE2
+#include <emmintrin.h>
+#endif
 
 portable_samplepair_t paintbuffer[PAINTBUFFER_SIZE];
 int 	*snd_p, snd_linear_count, snd_vol;
@@ -273,6 +277,46 @@ CHANNEL MIXING
 
 ===============================================================================
 */
+// adds count samples at the given volumes to dest
+static void S_MixSamples( portable_samplepair_t *dest, const short *samples, int count, int leftVol, int rightVol )
+{
+	int i = 0;
+
+#ifdef SND_MIX_SSE2
+	// a volume can exceed 16 bits: it is split in two, sample * vol = ( ( sample * high ) << 15 ) + sample * low
+	const __m128i zero = _mm_setzero_si128();
+	const __m128i low = _mm_setr_epi16( leftVol & 0x7fff, 0, rightVol & 0x7fff, 0, leftVol & 0x7fff, 0, rightVol & 0x7fff, 0 );
+	const int leftHigh = leftVol >> 15, rightHigh = rightVol >> 15;
+
+	if ( leftHigh == (short)leftHigh && rightHigh == (short)rightHigh )
+	{
+		const __m128i high = _mm_setr_epi16( leftHigh, 0, rightHigh, 0, leftHigh, 0, rightHigh, 0 );
+		const bool useHigh = leftHigh || rightHigh;
+
+		for ( ; i + 4 <= count ; i += 4 )
+		{
+			const __m128i s = _mm_unpacklo_epi16( _mm_loadl_epi64( (const __m128i *)( samples + i ) ), zero );
+			const __m128i s0 = _mm_unpacklo_epi32( s, s ), s1 = _mm_unpackhi_epi32( s, s );
+			__m128i v0 = _mm_madd_epi16( s0, low ), v1 = _mm_madd_epi16( s1, low );
+			__m128i *out = (__m128i *)( dest + i );
+
+			if ( useHigh )
+			{
+				v0 = _mm_add_epi32( v0, _mm_slli_epi32( _mm_madd_epi16( s0, high ), 15 ) );
+				v1 = _mm_add_epi32( v1, _mm_slli_epi32( _mm_madd_epi16( s1, high ), 15 ) );
+			}
+			_mm_storeu_si128( out, _mm_add_epi32( _mm_loadu_si128( out ), _mm_srai_epi32( v0, 8 ) ) );
+			_mm_storeu_si128( out + 1, _mm_add_epi32( _mm_loadu_si128( out + 1 ), _mm_srai_epi32( v1, 8 ) ) );
+		}
+	}
+#endif
+	for ( ; i < count ; i++ )
+	{
+		dest[i].left += ( samples[i] * leftVol ) >> 8;
+		dest[i].right += ( samples[i] * rightVol ) >> 8;
+	}
+}
+
 static void S_PaintChannelFrom16( channel_t *ch, const sfx_t *sfx, int count, int sampleOffset, int bufferOffset, portable_samplepair_t *dest )
 {
 	portable_samplepair_t	*pSamplesDest;
@@ -284,6 +328,12 @@ static void S_PaintChannelFrom16( channel_t *ch, const sfx_t *sfx, int count, in
 
 	pSamplesDest	= &dest[ bufferOffset ];
 
+	if ( !( ch->doppler && ch->dopplerScale > 1 ) )
+	{
+		S_MixSamples( pSamplesDest, sfx->pSoundData + sampleOffset, Q_min( count, sfx->iSoundLengthInSamples - sampleOffset ), iLeftVol, iRightVol );
+		return;
+	}
+
 	for ( int i=0 ; i<count ; i++ )
 	{
 		// a doppler-scaled read reaches the sound's end before count does
@@ -294,60 +344,18 @@ static void S_PaintChannelFrom16( channel_t *ch, const sfx_t *sfx, int count, in
 
 		pSamplesDest[i].left  += (iData * iLeftVol )>>8;
 		pSamplesDest[i].right += (iData * iRightVol)>>8;
-		if (ch->doppler && ch->dopplerScale > 1) {
-			ofst += 1 * ch->dopplerScale;
-		} else {
-			ofst++;
-		}
+		ofst += 1 * ch->dopplerScale;
 	}
 }
 
 
 void S_PaintChannelFromMP3( channel_t *ch, const sfx_t *sc, int count, int sampleOffset, int bufferOffset, portable_samplepair_t *dest )
 {
-	int data;
-	int leftvol, rightvol;
-	signed short *sfx;
-	int	i;
-	portable_samplepair_t	*samp;
 	static short tempMP3Buffer[PAINTBUFFER_SIZE];
 
 	MP3Stream_GetSamples( ch, sampleOffset, count, tempMP3Buffer, qfalse );	// qfalse = not stereo
 
-	leftvol = ch->leftvol*snd_vol;
-	rightvol = ch->rightvol*snd_vol;
-	sfx = tempMP3Buffer;
-
-	samp = &dest[ bufferOffset ];
-
-
-	while ( count & 3 ) {
-		data = *sfx;
-		samp->left += (data * leftvol)>>8;
-		samp->right += (data * rightvol)>>8;
-
-		sfx++;
-		samp++;
-		count--;
-	}
-
-	for ( i=0 ; i<count ; i += 4 ) {
-		data = sfx[i];
-		samp[i].left += (data * leftvol)>>8;
-		samp[i].right += (data * rightvol)>>8;
-
-		data = sfx[i+1];
-		samp[i+1].left += (data * leftvol)>>8;
-		samp[i+1].right += (data * rightvol)>>8;
-
-		data = sfx[i+2];
-		samp[i+2].left += (data * leftvol)>>8;
-		samp[i+2].right += (data * rightvol)>>8;
-
-		data = sfx[i+3];
-		samp[i+3].left += (data * leftvol)>>8;
-		samp[i+3].right += (data * rightvol)>>8;
-	}
+	S_MixSamples( &dest[ bufferOffset ], tempMP3Buffer, count, ch->leftvol * snd_vol, ch->rightvol * snd_vol );
 }
 
 

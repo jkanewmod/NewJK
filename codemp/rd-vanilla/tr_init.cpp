@@ -24,6 +24,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // tr_init.c -- functions that are not called every frame
 
 #include "tr_local.h"
+#include "tr_smp.h"
 
 #include <algorithm>
 #include "../rd-common/tr_common.h"
@@ -127,6 +128,7 @@ cvar_t	*r_uiFullScreen;
 cvar_t	*r_shadows;
 cvar_t	*r_shadowRange;
 cvar_t	*r_flares;
+cvar_t	*r_potato;
 cvar_t	*r_nobind;
 cvar_t	*r_singleShader;
 cvar_t	*r_colorMipLevels;
@@ -242,10 +244,7 @@ PFNGLMULTITEXCOORD2FARBPROC qglMultiTexCoord2fARB;
 #ifdef _WIN32
 PFNGLBLENDCOLORPROC qglBlendColor;
 #endif
-#if !defined(__APPLE__)
-PFNGLTEXIMAGE3DPROC qglTexImage3D;
-PFNGLTEXSUBIMAGE3DPROC qglTexSubImage3D;
-#endif
+PFNGLDRAWRANGEELEMENTSPROC qglDrawRangeElements;	// GL 1.2, may be missing
 
 PFNGLCOMBINERPARAMETERFVNVPROC qglCombinerParameterfvNV;
 PFNGLCOMBINERPARAMETERIVNVPROC qglCombinerParameterivNV;
@@ -574,6 +573,8 @@ static void GLimp_InitExtensions( void )
 		Com_Printf ("...GL_ARB_multitexture not found\n" );
 	}
 
+	qglDrawRangeElements = ( PFNGLDRAWRANGEELEMENTSPROC ) ri->GL_GetProcAddress( "glDrawRangeElements" );
+
 	// GL_EXT_compiled_vertex_array
 	qglLockArraysEXT = NULL;
 	qglUnlockArraysEXT = NULL;
@@ -738,16 +739,7 @@ static void GLimp_InitExtensions( void )
 	glConfigExt.doGammaCorrectionWithShaders = qfalse;
 	if ( /*r_gammaShaders->integer && */qglActiveTextureARB && bTexRectSupported && bARBVertexProgram && bARBFragmentProgram )
 	{
-#if !defined(__APPLE__)
-		qglTexImage3D = (PFNGLTEXIMAGE3DPROC)ri->GL_GetProcAddress("glTexImage3D");
-		qglTexSubImage3D = (PFNGLTEXSUBIMAGE3DPROC)ri->GL_GetProcAddress("glTexSubImage3D");
-		if ( qglTexImage3D && qglTexSubImage3D )
-		{
-			glConfigExt.doGammaCorrectionWithShaders = qtrue;
-		}
-#else
 		glConfigExt.doGammaCorrectionWithShaders = qtrue;
-#endif
 	}
 
 	// Only allow dynamic glows/flares if they have the hardware
@@ -927,6 +919,7 @@ Return value must be freed with Hunk_FreeTempMemory()
 
 byte *RB_ReadPixels(int x, int y, int width, int height, size_t *offset, int *padlen)
 {
+	SMP_Sync();
 	byte *buffer, *bufstart;
 	int padwidth, linelen;
 	GLint packAlign;
@@ -1375,6 +1368,8 @@ void GL_SetDefaultState( void )
 	qglDepthMask( GL_TRUE );
 	qglDisable( GL_DEPTH_TEST );
 	qglEnable( GL_SCISSOR_TEST );
+	qglDisable( GL_FOG );
+	glState.fogEnabled = qfalse;
 	qglDisable( GL_CULL_FACE );
 	qglDisable( GL_BLEND );
 }
@@ -1425,6 +1420,7 @@ GfxInfo_f
 extern bool g_bTextureRectangleHack;
 void GfxInfo_f( void )
 {
+	SMP_Sync();
 	if (!ri->Cvar_VariableIntegerValue("com_printInfo"))
 		return;
 
@@ -1647,6 +1643,7 @@ void R_Register( void )
 	ri->Cvar_CheckRange(r_fastSkyB, 0.0f, 1.0f, qfalse);
 	r_inGameVideo						= ri->Cvar_Get( "r_inGameVideo",					"1",						CVAR_ARCHIVE, "" );
 	r_drawSun							= ri->Cvar_Get( "r_drawSun",						"0",						CVAR_ARCHIVE, "" );
+	r_potato							= ri->Cvar_Get( "r_potato",							"0",						CVAR_ARCHIVE|CVAR_LATCH, "" );
 	r_dynamiclight						= ri->Cvar_Get( "r_dynamiclight",					"1",						CVAR_ARCHIVE, "" );
 	// rjr - removed for hacking
 //	r_dlightBacks						= ri->Cvar_Get( "r_dlightBacks",					"1",						CVAR_CHEAT, "" );
@@ -1859,10 +1856,14 @@ void R_Init( void ) {
 	max_polys = Q_min( r_maxpolys->integer, DEFAULT_MAX_POLYS );
 	max_polyverts = Q_min( r_maxpolyverts->integer, DEFAULT_MAX_POLYVERTS );
 
-	ptr = (byte *)Hunk_Alloc( sizeof( *backEndData ) + sizeof(srfPoly_t) * max_polys + sizeof(polyVert_t) * max_polyverts, h_low);
-	backEndData = (backEndData_t *) ptr;
-	backEndData->polys = (srfPoly_t *) ((char *) ptr + sizeof( *backEndData ));
-	backEndData->polyVerts = (polyVert_t *) ((char *) ptr + sizeof( *backEndData ) + sizeof(srfPoly_t) * max_polys);
+	for ( i = 0; i < 2; i++ ) {
+		ptr = (byte *)Hunk_Alloc( sizeof( *backEndData ) + sizeof(srfPoly_t) * max_polys + sizeof(polyVert_t) * max_polyverts, h_low);
+		backEndDataBuffers[i] = (backEndData_t *) ptr;
+		backEndDataBuffers[i]->polys = (srfPoly_t *) ((char *) ptr + sizeof( *backEndData ));
+		backEndDataBuffers[i]->polyVerts = (polyVert_t *) ((char *) ptr + sizeof( *backEndData ) + sizeof(srfPoly_t) * max_polys);
+	}
+	smpFrame = smpBackFrame = 0;
+	backEndData = backEndDataBuffers[0];
 
 	R_InitNextFrame();
 
@@ -1904,6 +1905,7 @@ RE_Shutdown
 ===============
 */
 void RE_Shutdown( qboolean destroyWindow, qboolean restarting ) {
+	SMP_Stop();
 	R_PredecodeReset( qtrue );
 
 //	ri->Printf( PRINT_ALL, "RE_Shutdown( %i )\n", destroyWindow );
@@ -1976,6 +1978,9 @@ void RE_Shutdown( qboolean destroyWindow, qboolean restarting ) {
 		// the library is unloaded after this, and the cache and the ghoul2 info array with it
 		extern void R_ModelFree( void );
 		R_ModelFree();
+		extern void R_FreeGhoul2RenderableSurfaces( void );
+		R_FreeGhoul2RenderableSurfaces();
+		R_FrameAllocFree();
 		extern void Ghoul2InfoArray_Free( void );
 		Ghoul2InfoArray_Free();
 		ri->WIN_Shutdown();
@@ -2031,15 +2036,8 @@ extern qboolean gG2_GBMUseSPMethod;
 static void G2API_BoltMatrixReconstruction( qboolean reconstruct ) { gG2_GBMNoReconstruct = (qboolean)!reconstruct; }
 static void G2API_BoltMatrixSPMethod( qboolean spMethod ) { gG2_GBMUseSPMethod = spMethod; }
 
-extern float tr_distortionAlpha; //opaque
-extern float tr_distortionStretch; //no stretch override
-extern qboolean tr_distortionPrePost; //capture before postrender phase?
-extern qboolean tr_distortionNegate; //negative blend mode
 static void SetRefractionProperties( float distortionAlpha, float distortionStretch, qboolean distortionPrePost, qboolean distortionNegate ) {
-	tr_distortionAlpha = distortionAlpha;
-	tr_distortionStretch = distortionStretch;
-	tr_distortionPrePost = distortionPrePost;
-	tr_distortionNegate = distortionNegate;
+	frontDistortion = { distortionAlpha, distortionStretch, distortionPrePost, distortionNegate };
 }
 
 // Core OpenGL has no equivalent of Vulkan's device-lost state. GL_ARB_robustness can report a GPU
@@ -2081,6 +2079,7 @@ Q_EXPORT refexport_t* QDECL GetRefAPI( int apiVersion, refimport_t *rimp ) {
 	assert( rimp );
 	// copy by value: ri is a struct here, not a pointer (see tr_main.cpp)
 	ri = *rimp;
+	SMP_HookImports();
 
 	memset( &re, 0, sizeof( re ) );
 

@@ -125,6 +125,7 @@ void CQuickSpriteSystem::Flush(void)
 	backEnd.pc.c_vertexes += mNextVert;
 	backEnd.pc.c_indexes += mNextVert;
 	backEnd.pc.c_totalIndexes += mNextVert;
+	backEnd.pc.c_draws++;
 
 	//only for software fog pass (global soft/volumetric) -rww
 	if (mUseFog && (r_drawfog->integer != 2 || mFogIndex != tr.world->globalFog))

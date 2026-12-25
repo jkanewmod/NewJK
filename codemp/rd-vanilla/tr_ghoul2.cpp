@@ -22,6 +22,8 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 
 #include "client/client.h"	//FIXME!! EVIL - just include the definitions needed
 #include "tr_local.h"
+#include "tr_smp.h"
+#include <vector>
 #include "qcommon/matcomp.h"
 #include "qcommon/qcommon.h"
 #include "ghoul2/G2.h"
@@ -31,6 +33,11 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #endif
 
 #include "qcommon/disablewarnings.h"
+
+#if defined(__SSE2__) || defined(_M_X64) || defined(_M_IX86)
+#define G2_BONE_SSE2
+#include <emmintrin.h>
+#endif
 
 #define	LL(x) x=LittleLong(x)
 #define	LS(x) x=LittleShort(x)
@@ -100,6 +107,51 @@ void G2Time_ReportTimers(void)
 #endif
 
 //rww - RAGDOLL_END
+
+// surfaces live until the next frame, a model can be drawn more than once
+#define RENDERABLE_SURFACE_BLOCK 1024
+static std::vector<CRenderableSurface *> renderableSurfaceBlocks[2];
+static size_t numRenderableSurfaces[2];
+
+typedef struct { float c[4][4]; } mdxaBoneColumns_t;
+static const void *G2_FrameColumns( class CBoneCache *bones, const mdxmSurface_t *surface );
+
+#ifdef _G2_GORE
+// a wound can be deleted while the frame showing it is drawn
+static float *G2_FrameGore( const float *tex ) {
+	const int numVerts = ( (const int *)tex )[0], numTris = ( (const int *)tex )[1];
+	const size_t size = ( 2 + numVerts * ( 1 + 4 + 4 + 2 ) + numTris * 3 ) * sizeof( int );	// see RB_SurfaceGhoul
+
+	return (float *)memcpy( R_FrameAlloc( size ), tex, size );
+}
+#endif
+
+static CRenderableSurface *AllocGhoul2RenderableSurface( void ) {
+	const size_t block = numRenderableSurfaces[smpFrame] / RENDERABLE_SURFACE_BLOCK;
+
+	if ( block == renderableSurfaceBlocks[smpFrame].size() ) {
+		renderableSurfaceBlocks[smpFrame].push_back( new CRenderableSurface[RENDERABLE_SURFACE_BLOCK] );
+	}
+
+	CRenderableSurface *surf = &renderableSurfaceBlocks[smpFrame][block][numRenderableSurfaces[smpFrame]++ % RENDERABLE_SURFACE_BLOCK];
+	*surf = CRenderableSurface();
+	return surf;
+}
+
+void R_ResetGhoul2RenderableSurfaces( void ) {
+	numRenderableSurfaces[smpFrame] = 0;
+	R_FrameAllocReset();
+}
+
+void R_FreeGhoul2RenderableSurfaces( void ) {
+	for ( int i = 0; i < 2; i++ ) {
+		for ( CRenderableSurface *block : renderableSurfaceBlocks[i] ) {
+			delete[] block;
+		}
+		renderableSurfaceBlocks[i].clear();
+		numRenderableSurfaces[i] = 0;
+	}
+}
 
 bool HackadelicOnClient=false; // means this is a render traversal
 
@@ -187,6 +239,13 @@ public:
 
 };
 
+struct CSmoothStart
+{
+	int				frame=-1;
+	bool			smooth=false;
+	mdxaBone_t		boneMatrix;
+};
+
 struct SBoneCalc
 {
 	int				newFrame;
@@ -232,7 +291,23 @@ class CBoneCache
 //rww - RAGDOLL_BEGIN
 	void SmoothLow(int index)
 	{
-		if (mSmoothBones[index].touch==mLastTouch)
+		bool smooth=mSmoothBones[index].touch==mLastTouch;
+		if (SMP_Active())
+		{	// evaluated once per pass (overlays, mirrors) instead of once per frame: each pass starts from the last frame
+			CSmoothStart &start=mSmoothStarts[index];
+			if (start.frame!=tr.frameCount)
+			{
+				start.frame=tr.frameCount;
+				start.smooth=smooth;
+				start.boneMatrix=mSmoothBones[index].boneMatrix;
+			}
+			else
+			{
+				smooth=start.smooth;
+				mSmoothBones[index].boneMatrix=start.boneMatrix;
+			}
+		}
+		if (smooth)
 		{
 			int i;
 			float *oldM=&mSmoothBones[index].boneMatrix.matrix[0][0];
@@ -322,6 +397,7 @@ public:
 	std::vector<CTransformBone> mFinalBones;
 
 	std::vector<CTransformBone> mSmoothBones; // for render smoothing
+	std::vector<CSmoothStart> mSmoothStarts; // r_potato 2
 	//vector<mdxaSkel_t *>   mSkels;
 
 	boneInfo_v		*rootBoneList;
@@ -354,6 +430,7 @@ public:
 		mBones.resize(numBones);
 		mFinalBones.resize(numBones);
 		mSmoothBones.resize(numBones);
+		mSmoothStarts.resize(numBones);
 //		mSkels.resize(numBones);
 		//rww - removed mSkels
 		mdxaSkelOffsets_t *offsets;
@@ -746,6 +823,7 @@ public:
 	shader_t		*gore_shader;
 	CGoreSet		*gore_set;
 #endif
+	mdxmSurface_t	**simpleSurfaces = nullptr;	// draw these instead
 
 	CRenderSurface(
 	int				initsurfaceNum,
@@ -788,12 +866,12 @@ public:
 
 #ifdef _G2_GORE
 #define MAX_RENDER_SURFACES (2048)
-static CRenderableSurface RSStorage[MAX_RENDER_SURFACES];
+static CRenderableSurface RSStorage[2][MAX_RENDER_SURFACES];
 static unsigned int NextRS=0;
 
 CRenderableSurface *AllocRS()
 {
-	CRenderableSurface *ret=&RSStorage[NextRS];
+	CRenderableSurface *ret=&RSStorage[smpFrame][NextRS];
 	ret->Init();
 	NextRS++;
 	NextRS%=MAX_RENDER_SURFACES;
@@ -888,14 +966,20 @@ static int R_GComputeFogNum( trRefEntity_t *ent ) {
 	return 0;
 }
 
+static bool G2_IsHeavy( const model_t *mod ) {
+	// small ones, like saber hilts, gain nothing from a lower level
+	return mod->simpleSurfaces || mod->mdxm->ofsEnd > 150000;
+}
+
 // work out lod for this entity.
 static int G2_ComputeLOD( trRefEntity_t *ent, const model_t *currentModel, int lodBias )
 {
 	float flod, lodscale;
 	float projectedRadius;
 	int lod;
+	const int numLods = currentModel->numLods;
 
-	if ( currentModel->numLods < 2 )
+	if ( numLods < 2 )
 	{	// model has only 1 LOD level, skip computations and bias
 		return(0);
 	}
@@ -903,6 +987,10 @@ static int G2_ComputeLOD( trRefEntity_t *ent, const model_t *currentModel, int l
 	if ( r_lodbias->integer > lodBias )
 	{
 		lodBias = r_lodbias->integer;
+	}
+	if ( r_potato->integer && lodBias < 1 && !( tr.refdef.rdflags & RDF_NOWORLDMODEL ) && G2_IsHeavy( currentModel ) )
+	{
+		lodBias = 1;
 	}
 
 	// scale the radius if need be
@@ -923,7 +1011,7 @@ static int G2_ComputeLOD( trRefEntity_t *ent, const model_t *currentModel, int l
 
 	if ( ( projectedRadius = ProjectRadius( 0.75*largestScale*ent->e.radius, ent->e.origin ) ) != 0 )	//we reduce the radius to make the LOD match other model types which use the actual bound box size
  	{
- 		lodscale = (r_lodscale->value+r_autolodscalevalue->value);
+ 		lodscale = R_LodScale();
  		if ( lodscale > 20 )
 		{
 			lodscale = 20;
@@ -939,23 +1027,23 @@ static int G2_ComputeLOD( trRefEntity_t *ent, const model_t *currentModel, int l
  		// object intersects near view plane, e.g. view weapon
  		flod = 0;
  	}
- 	flod *= currentModel->numLods;
+ 	flod *= numLods;
 	lod = Q_ftol( flod );
 
  	if ( lod < 0 )
  	{
  		lod = 0;
  	}
- 	else if ( lod >= currentModel->numLods )
+ 	else if ( lod >= numLods )
  	{
- 		lod = currentModel->numLods - 1;
+ 		lod = numLods - 1;
  	}
 
 
 	lod += lodBias;
 
-	if ( lod >= currentModel->numLods )
-		lod = currentModel->numLods - 1;
+	if ( lod >= numLods )
+		lod = numLods - 1;
 	if ( lod < 0 )
 		lod = 0;
 
@@ -1049,6 +1137,23 @@ void G2_CreateMatrixFromQuaterion(mdxaBone_t *mat, vec4_t quat)
 // nasty little matrix multiply going on here..
 void Multiply_3x4Matrix(mdxaBone_t *out, mdxaBone_t *in2, mdxaBone_t *in)
 {
+#ifdef G2_BONE_SSE2
+	const __m128 row0 = _mm_loadu_ps( in->matrix[0] ), row1 = _mm_loadu_ps( in->matrix[1] ), row2 = _mm_loadu_ps( in->matrix[2] );
+	__m128 result[3];
+
+	for ( int i = 0; i < 3; i++ )
+	{
+		const float *m = in2->matrix[i];
+		const __m128 sum = _mm_add_ps( _mm_add_ps( _mm_mul_ps( _mm_set1_ps( m[0] ), row0 ), _mm_mul_ps( _mm_set1_ps( m[1] ), row1 ) ), _mm_mul_ps( _mm_set1_ps( m[2] ), row2 ) );
+
+		// adding -0 changes nothing, adding 0 would turn a -0 into 0
+		result[i] = _mm_add_ps( sum, _mm_setr_ps( -0.0f, -0.0f, -0.0f, m[3] ) );
+	}
+	for ( int i = 0; i < 3; i++ )
+	{
+		_mm_storeu_ps( out->matrix[i], result[i] );
+	}
+#else
 	// first row of out
 	out->matrix[0][0] = (in2->matrix[0][0] * in->matrix[0][0]) + (in2->matrix[0][1] * in->matrix[1][0]) + (in2->matrix[0][2] * in->matrix[2][0]);
 	out->matrix[0][1] = (in2->matrix[0][0] * in->matrix[0][1]) + (in2->matrix[0][1] * in->matrix[1][1]) + (in2->matrix[0][2] * in->matrix[2][1]);
@@ -1064,6 +1169,25 @@ void Multiply_3x4Matrix(mdxaBone_t *out, mdxaBone_t *in2, mdxaBone_t *in)
 	out->matrix[2][1] = (in2->matrix[2][0] * in->matrix[0][1]) + (in2->matrix[2][1] * in->matrix[1][1]) + (in2->matrix[2][2] * in->matrix[2][1]);
 	out->matrix[2][2] = (in2->matrix[2][0] * in->matrix[0][2]) + (in2->matrix[2][1] * in->matrix[1][2]) + (in2->matrix[2][2] * in->matrix[2][2]);
 	out->matrix[2][3] = (in2->matrix[2][0] * in->matrix[0][3]) + (in2->matrix[2][1] * in->matrix[1][3]) + (in2->matrix[2][2] * in->matrix[2][3]) + in2->matrix[2][3];
+#endif
+}
+
+// out = a * aScale + b * bScale
+static inline void G2_MixBones( mdxaBone_t *out, const mdxaBone_t *a, float aScale, const mdxaBone_t *b, float bScale )
+{
+#ifdef G2_BONE_SSE2
+	const __m128 as = _mm_set1_ps( aScale ), bs = _mm_set1_ps( bScale );
+
+	for ( int i = 0; i < 3; i++ )
+	{
+		_mm_storeu_ps( out->matrix[i], _mm_add_ps( _mm_mul_ps( as, _mm_loadu_ps( a->matrix[i] ) ), _mm_mul_ps( bs, _mm_loadu_ps( b->matrix[i] ) ) ) );
+	}
+#else
+	for ( int i = 0; i < 12; i++ )
+	{
+		( (float *)out )[i] = ( aScale * ( (const float *)a )[i] ) + ( bScale * ( (const float *)b )[i] );
+	}
+#endif
 }
 
 
@@ -1635,11 +1759,7 @@ void G2_TransformBone (int child,CBoneCache &BC)
 		UnCompressBone(tbone[3].matrix, child, BC.header, TB.blendFrame);
 		UnCompressBone(tbone[4].matrix, child, BC.header, TB.blendOldFrame);
 
-		for ( j = 0 ; j < 12 ; j++ )
-		{
-  			((float *)&tbone[5])[j] = (backlerp * ((float *)&tbone[3])[j])
-				+ (frontlerp * ((float *)&tbone[4])[j]);
-		}
+		G2_MixBones( &tbone[5], &tbone[3], backlerp, &tbone[4], frontlerp );
 	}
 
   	//
@@ -1654,11 +1774,7 @@ void G2_TransformBone (int child,CBoneCache &BC)
 		if (TB.blendMode)
 		{
 			float blendFrontlerp = 1.0 - TB.blendLerp;
-	  		for ( j = 0 ; j < 12 ; j++ )
-			{
-  				((float *)&tbone[2])[j] = (TB.blendLerp * ((float *)&tbone[2])[j])
-					+ (blendFrontlerp * ((float *)&tbone[5])[j]);
-			}
+			G2_MixBones( &tbone[2], &tbone[2], TB.blendLerp, &tbone[5], blendFrontlerp );
 		}
 
   		if (!child)
@@ -1675,21 +1791,13 @@ void G2_TransformBone (int child,CBoneCache &BC)
 		UnCompressBone(tbone[0].matrix, child, BC.header, TB.newFrame);
 		UnCompressBone(tbone[1].matrix, child, BC.header, TB.currentFrame);
 
-		for ( j = 0 ; j < 12 ; j++ )
-		{
-  			((float *)&tbone[2])[j] = (TB.backlerp * ((float *)&tbone[0])[j])
-				+ (frontlerp * ((float *)&tbone[1])[j]);
-		}
+		G2_MixBones( &tbone[2], &tbone[0], TB.backlerp, &tbone[1], frontlerp );
 
 		// blend in the other frame if we need to
 		if (TB.blendMode)
 		{
 			float blendFrontlerp = 1.0 - TB.blendLerp;
-	  		for ( j = 0 ; j < 12 ; j++ )
-			{
-  				((float *)&tbone[2])[j] = (TB.blendLerp * ((float *)&tbone[2])[j])
-					+ (blendFrontlerp * ((float *)&tbone[5])[j]);
-			}
+			G2_MixBones( &tbone[2], &tbone[2], TB.blendLerp, &tbone[5], blendFrontlerp );
 		}
 
   		if (!child)
@@ -2002,6 +2110,13 @@ void G2_SetUpBolts( mdxaHeader_t *header, CGhoul2Info &ghoul2, mdxaBone_v &boneP
 //rww - RAGDOLL_END
 //rwwFIXMEFIXME: Move this into the stupid header or something.
 
+static bool G2_Dedicated( void )
+{
+	static cvar_t *dedicated = ri->Cvar_Get( "dedicated", "0", 0, "" );
+
+	return dedicated->integer != 0;
+}
+
 void G2_TransformGhoulBones(boneInfo_v &rootBoneList,mdxaBone_t &rootMatrix, CGhoul2Info &ghoul2, int time,bool smooth=true)
 {
 #ifdef G2_PERFORMANCE_ANALYSIS
@@ -2052,7 +2167,7 @@ void G2_TransformGhoulBones(boneInfo_v &rootBoneList,mdxaBone_t &rootMatrix, CGh
 	ghoul2.mBoneCache->mUnsquash=false;
 
 	// master smoothing control
-	if (HackadelicOnClient && smooth && !ri->Cvar_VariableIntegerValue( "dedicated" ))
+	if (HackadelicOnClient && smooth && !G2_Dedicated())
 	{
 		ghoul2.mBoneCache->mLastTouch=ghoul2.mBoneCache->mLastLastTouch;
 		/*
@@ -2418,6 +2533,10 @@ void RenderSurfaces(CRenderSurface &RS) //also ended up just ripping right from 
 	assert(RS.currentModel->mdxm);
 	// back track and get the surfinfo struct for this surface
 	mdxmSurface_t			*surface = (mdxmSurface_t *)G2_FindSurface(RS.currentModel, RS.surfaceNum, RS.lod);
+	if ( RS.simpleSurfaces && RS.simpleSurfaces[RS.surfaceNum] )
+	{
+		surface = RS.simpleSurfaces[RS.surfaceNum];
+	}
 	mdxmHierarchyOffsets_t	*surfIndexes = (mdxmHierarchyOffsets_t *)((byte *)RS.currentModel->mdxm + sizeof(mdxmHeader_t));
 	mdxmSurfHierarchy_t		*surfInfo = (mdxmSurfHierarchy_t *)((byte *)surfIndexes + surfIndexes->offsets[surface->thisSurfaceIndex]);
 
@@ -2474,7 +2593,7 @@ void RenderSurfaces(CRenderSurface &RS) //also ended up just ripping right from 
 			&& !(RS.renderfx & ( RF_NOSHADOW | RF_DEPTHHACK ) )
 			&& shader->sort == SS_OPAQUE )
 		{		// set the surface info to point at the where the transformed bone list is going to be for when the surface gets rendered out
-			CRenderableSurface *newSurf = new CRenderableSurface;
+			CRenderableSurface *newSurf = AllocGhoul2RenderableSurface();
 			if (surface->numVerts >= SHADER_MAX_VERTEXES/2)
 			{ //we need numVerts*2 xyz slots free in tess to do shadow, if this surf is going to exceed that then let's try the lowest lod -rww
 				mdxmSurface_t *lowsurface = (mdxmSurface_t *)G2_FindSurface(RS.currentModel, RS.surfaceNum, RS.currentModel->numLods-1);
@@ -2485,6 +2604,7 @@ void RenderSurfaces(CRenderSurface &RS) //also ended up just ripping right from 
 				newSurf->surfaceData = surface;
 			}
 			newSurf->boneCache = RS.boneCache;
+			newSurf->columns = SMP_Active() ? G2_FrameColumns( RS.boneCache, newSurf->surfaceData ) : NULL;
 			R_AddDrawSurf( (surfaceType_t *)newSurf, tr.shadowShader, 0, qfalse );
 		}
 
@@ -2494,18 +2614,20 @@ void RenderSurfaces(CRenderSurface &RS) //also ended up just ripping right from 
 			&& (RS.renderfx & RF_SHADOW_PLANE )
 			&& shader->sort == SS_OPAQUE )
 		{		// set the surface info to point at the where the transformed bone list is going to be for when the surface gets rendered out
-			CRenderableSurface *newSurf = new CRenderableSurface;
+			CRenderableSurface *newSurf = AllocGhoul2RenderableSurface();
 			newSurf->surfaceData = surface;
 			newSurf->boneCache = RS.boneCache;
+			newSurf->columns = SMP_Active() ? G2_FrameColumns( RS.boneCache, newSurf->surfaceData ) : NULL;
 			R_AddDrawSurf( (surfaceType_t *)newSurf, tr.projectionShadowShader, 0, qfalse );
 		}
 
 		// don't add third_person objects if not viewing through a portal
 		if ( !RS.personalModel )
 		{		// set the surface info to point at the where the transformed bone list is going to be for when the surface gets rendered out
-			CRenderableSurface *newSurf = new CRenderableSurface;
+			CRenderableSurface *newSurf = AllocGhoul2RenderableSurface();
 			newSurf->surfaceData = surface;
 			newSurf->boneCache = RS.boneCache;
+			newSurf->columns = SMP_Active() ? G2_FrameColumns( RS.boneCache, newSurf->surfaceData ) : NULL;
 			R_AddDrawSurf( (surfaceType_t *)newSurf, (shader_t *)shader, RS.fogNum, qfalse );
 
 #ifdef _G2_GORE
@@ -2538,7 +2660,7 @@ void RenderSurfaces(CRenderSurface &RS) //also ended up just ripping right from 
 						CRenderableSurface *newSurf2 = AllocRS();
 						*newSurf2=*newSurf;
 						newSurf2->goreChain=0;
-						newSurf2->alternateTex=tex->tex[RS.lod];
+						newSurf2->alternateTex=SMP_Active() ? G2_FrameGore( tex->tex[RS.lod] ) : tex->tex[RS.lod];
 						newSurf2->scale=1.0f;
 						newSurf2->fade=1.0f;
 						newSurf2->impactTime=1.0f;	// done with
@@ -3359,6 +3481,15 @@ void R_AddGhoulSurfaces( trRefEntity_t *ent ) {
 			{
 				RS.renderfx |= RF_NOSHADOW;
 			}
+#ifdef _G2_GORE
+			const bool wounded = gore && !gore->mGoreRecords.empty();
+#else
+			const bool wounded = false;
+#endif
+			if ( whichLod < ghoul2[i].currentModel->numSimpleLods && !wounded && !( tr.refdef.rdflags & RDF_NOWORLDMODEL ) )
+			{	// wounds only fit the levels in the file
+				RS.simpleSurfaces = ghoul2[i].currentModel->simpleSurfaces;
+			}
 			RenderSurfaces(RS);
 		}
 	}
@@ -3471,6 +3602,95 @@ static inline float G2_GetVertBoneWeightNotSlow( const mdxmVertex_t *pVert, cons
 	return fBoneWeight;
 }
 
+/*
+Skinning math. The operations and their order match plain scalar code, so the result is the
+same with and without SSE.
+*/
+#ifdef G2_BONE_SSE2
+typedef __m128 g2vec_t;
+static inline g2vec_t G2V_Load( const float *f ) { return _mm_loadu_ps( f ); }
+static inline void G2V_Store( float *f, g2vec_t a ) { _mm_storeu_ps( f, a ); }
+static inline g2vec_t G2V_Add( g2vec_t a, g2vec_t b ) { return _mm_add_ps( a, b ); }
+static inline g2vec_t G2V_Sub( g2vec_t a, g2vec_t b ) { return _mm_sub_ps( a, b ); }
+static inline g2vec_t G2V_Scale( g2vec_t a, float s ) { return _mm_mul_ps( a, _mm_set1_ps( s ) ); }
+#else
+typedef struct { float f[4]; } g2vec_t;
+static inline g2vec_t G2V_Load( const float *f ) { return { { f[0], f[1], f[2], f[3] } }; }
+static inline void G2V_Store( float *f, const g2vec_t &a ) { f[0] = a.f[0]; f[1] = a.f[1]; f[2] = a.f[2]; f[3] = a.f[3]; }
+static inline g2vec_t G2V_Add( const g2vec_t &a, const g2vec_t &b ) { return { { a.f[0] + b.f[0], a.f[1] + b.f[1], a.f[2] + b.f[2], 0.0f } }; }
+static inline g2vec_t G2V_Sub( const g2vec_t &a, const g2vec_t &b ) { return { { a.f[0] - b.f[0], a.f[1] - b.f[1], a.f[2] - b.f[2], 0.0f } }; }
+static inline g2vec_t G2V_Scale( const g2vec_t &a, float s ) { return { { a.f[0] * s, a.f[1] * s, a.f[2] * s, 0.0f } }; }
+#endif
+
+static inline g2vec_t G2V_TransformVector( const mdxaBoneColumns_t &m, const float *v ) {
+	return G2V_Add( G2V_Add( G2V_Scale( G2V_Load( m.c[0] ), v[0] ), G2V_Scale( G2V_Load( m.c[1] ), v[1] ) ), G2V_Scale( G2V_Load( m.c[2] ), v[2] ) );
+}
+
+static inline g2vec_t G2V_TransformPoint( const mdxaBoneColumns_t &m, const float *v ) {
+	return G2V_Add( G2V_TransformVector( m, v ), G2V_Load( m.c[3] ) );
+}
+
+// evaluates the bones a surface uses, once each
+static const mdxaBoneColumns_t *G2_BoneColumns( CBoneCache *bones, const int *references, int numReferences, mdxaBoneColumns_t *columns ) {
+
+	numReferences = Q_min( numReferences, 32 );
+	for ( int i = 0; i < numReferences; i++ ) {
+		const bool valid = (unsigned)references[i] < bones->mBones.size();	// some reference no vertex uses may be broken
+		const mdxaBone_t &bone = bones->EvalRender( valid ? references[i] : 0 );
+
+		for ( int c = 0; c < 4; c++ ) {
+			columns[i].c[c][0] = bone.matrix[0][c];
+			columns[i].c[c][1] = bone.matrix[1][c];
+			columns[i].c[c][2] = bone.matrix[2][c];
+			columns[i].c[c][3] = 0.0f;
+		}
+	}
+
+	return columns;
+}
+
+// the bones as they are now, for a surface drawn while the next frame moves them
+static const void *G2_FrameColumns( CBoneCache *bones, const mdxmSurface_t *surface ) {
+	// room for every index a vertex can hold
+	return G2_BoneColumns( bones, (const int *)( (const byte *)surface + surface->ofsBoneReferences ), surface->numBoneReferences, (mdxaBoneColumns_t *)R_FrameAlloc( 32 * sizeof( mdxaBoneColumns_t ) ) );
+}
+
+static inline void G2_SkinVertex( const mdxmVertex_t *v, const mdxaBoneColumns_t *columns, float *xyz, float *normal ) {
+	const int				numWeights = G2_GetVertWeights( v );
+	const mdxaBoneColumns_t	&first = columns[G2_GetVertBoneIndex( v, 0 )];
+	g2vec_t					pos = G2V_TransformPoint( first, v->vertCoords );
+
+	G2V_Store( normal, G2V_TransformVector( first, v->normal ) );
+
+	if ( numWeights == 2 )
+	{
+		const g2vec_t pos2 = G2V_TransformPoint( columns[G2_GetVertBoneIndex( v, 1 )], v->vertCoords );
+
+		pos = G2V_Add( G2V_Scale( G2V_Sub( pos, pos2 ), G2_GetVertBoneWeightNotSlow( v, 0 ) ), pos2 );
+	}
+	else if ( numWeights > 2 )
+	{
+		float weight = G2_GetVertBoneWeightNotSlow( v, 0 );
+		float totalWeight = weight;
+
+		pos = G2V_Scale( pos, weight );
+		for ( int k = 1; k < numWeights; k++ )
+		{
+			if ( k < numWeights - 1 )
+			{
+				weight = G2_GetVertBoneWeightNotSlow( v, k );
+				totalWeight += weight;
+			}
+			else
+			{
+				weight = 1.0f - totalWeight;
+			}
+			pos = G2V_Add( pos, G2V_Scale( G2V_TransformPoint( columns[G2_GetVertBoneIndex( v, k )], v->vertCoords ), weight ) );
+		}
+	}
+	G2V_Store( xyz, pos );
+}
+
 //This is a slightly mangled version of the same function from the sof2sp base.
 //It provides a pretty significant performance increase over the existing one.
 void RB_SurfaceGhoul( CRenderableSurface *surf )
@@ -3479,15 +3699,15 @@ void RB_SurfaceGhoul( CRenderableSurface *surf )
 	G2PerformanceTimer_RB_SurfaceGhoul.Start();
 #endif
 
-	static int				j, k;
-	static int				baseIndex, baseVertex;
-	static int				numVerts;
-	static mdxmVertex_t 	*v;
-	static int				*triangles;
-	static int				indexes;
-	static glIndex_t		*tessIndexes;
-	static mdxmVertexTexCoord_t *pTexCoords;
-	static int				*piBoneReferences;
+	int				j;
+	int				baseIndex, baseVertex;
+	int				numVerts;
+	mdxmVertex_t 	*v;
+	int				*triangles;
+	int				indexes;
+	glIndex_t		*tessIndexes;
+	mdxmVertexTexCoord_t *pTexCoords;
+	int				*piBoneReferences;
 
 #ifdef _G2_GORE
 	if (surf->alternateTex)
@@ -3508,18 +3728,29 @@ void RB_SurfaceGhoul( CRenderableSurface *surf )
 		numVerts=*data++;
 		indexes=(*data++);
 		// first up, sanity check our numbers
-		RB_CheckOverflow(numVerts,indexes);
 		indexes*=3;
+		RB_CheckOverflow( numVerts, indexes - ( indexes == SHADER_MAX_INDEXES ) );
 
+		const int *goreVerts = data;
 		data+=numVerts;
 
 		baseIndex = tess.numIndexes;
 		baseVertex = tess.numVertexes;
 
-		memcpy(&tess.xyz[baseVertex][0],data,sizeof(float)*4*numVerts);
-		data+=4*numVerts;
-		memcpy(&tess.normal[baseVertex][0],data,sizeof(float)*4*numVerts);
-		data+=4*numVerts;
+		if ( surf->columns )
+		{	// this frame's copy has no positions yet if the body is drawn later
+			const mdxmVertex_t *verts = (const mdxmVertex_t *)( (const byte *)surf->surfaceData + surf->surfaceData->ofsVerts );
+			for ( j = 0; j < numVerts; j++ )
+			{
+				G2_SkinVertex( &verts[goreVerts[j]], (const mdxaBoneColumns_t *)surf->columns, tess.xyz[baseVertex + j], tess.normal[baseVertex + j] );
+			}
+		}
+		else
+		{
+			memcpy(&tess.xyz[baseVertex][0],data,sizeof(float)*4*numVerts);
+			memcpy(&tess.normal[baseVertex][0],data+4*numVerts,sizeof(float)*4*numVerts);
+		}
+		data+=8*numVerts;
 		assert(numVerts>0);
 
 		//float *texCoords = tess.texCoords[0][baseVertex];
@@ -3606,12 +3837,9 @@ void RB_SurfaceGhoul( CRenderableSurface *surf )
 
 	CBoneCache *bones = surf->boneCache;
 
-#ifndef _G2_GORE //we use this later, for gore
-	delete surf;
-#endif
-
 	// first up, sanity check our numbers
-	RB_CheckOverflow( surface->numVerts, surface->numTriangles );
+	const int numIndexes = surface->numTriangles * 3;
+	RB_CheckOverflow( surface->numVerts, numIndexes - ( numIndexes == SHADER_MAX_INDEXES ) );	// exactly the maximum only fails if RB_EndSurface finds its last index set
 
 	//
 	// deform the vertexes by the lerped bones
@@ -3645,135 +3873,22 @@ void RB_SurfaceGhoul( CRenderableSurface *surf )
 	v = (mdxmVertex_t *) ((byte *)surface + surface->ofsVerts);
 	pTexCoords = (mdxmVertexTexCoord_t *) &v[numVerts];
 
-//	if (r_ghoul2fastnormals&&r_ghoul2fastnormals->integer==0)
-#if 0
-	if (0)
+	static mdxaBoneColumns_t now[32];	// a vertex stores its bone index in 5 bits
+	const mdxaBoneColumns_t *columns = surf->columns ? (const mdxaBoneColumns_t *)surf->columns : G2_BoneColumns( bones, piBoneReferences, surface->numBoneReferences, now );
+	float	*xyz = tess.xyz[baseVertex];
+	float	*normal = tess.normal[baseVertex];
+
+	for ( j = 0; j < numVerts; j++, v++, xyz += 4, normal += 4 )
 	{
-		for ( j = 0; j < numVerts; j++, baseVertex++,v++ )
-		{
-			const int iNumWeights = G2_GetVertWeights( v );
+		G2_SkinVertex( v, columns, xyz, normal );
 
-			float fTotalWeight = 0.0f;
-
-			k=0;
-			int		iBoneIndex = G2_GetVertBoneIndex( v, k );
-			float	fBoneWeight = G2_GetVertBoneWeight( v, k, fTotalWeight, iNumWeights );
-			const mdxaBone_t *bone = &bones->EvalRender(piBoneReferences[iBoneIndex]);
-
-			tess.xyz[baseVertex][0] = fBoneWeight * ( DotProduct( bone->matrix[0], v->vertCoords ) + bone->matrix[0][3] );
-			tess.xyz[baseVertex][1] = fBoneWeight * ( DotProduct( bone->matrix[1], v->vertCoords ) + bone->matrix[1][3] );
-			tess.xyz[baseVertex][2] = fBoneWeight * ( DotProduct( bone->matrix[2], v->vertCoords ) + bone->matrix[2][3] );
-
-			tess.normal[baseVertex][0] = fBoneWeight * DotProduct( bone->matrix[0], v->normal );
-			tess.normal[baseVertex][1] = fBoneWeight * DotProduct( bone->matrix[1], v->normal );
-			tess.normal[baseVertex][2] = fBoneWeight * DotProduct( bone->matrix[2], v->normal );
-
-			for ( k++ ; k < iNumWeights ; k++)
-			{
-				iBoneIndex	= G2_GetVertBoneIndex( v, k );
-				fBoneWeight	= G2_GetVertBoneWeight( v, k, fTotalWeight, iNumWeights );
-
-				bone = &bones->EvalRender(piBoneReferences[iBoneIndex]);
-
-				tess.xyz[baseVertex][0] += fBoneWeight * ( DotProduct( bone->matrix[0], v->vertCoords ) + bone->matrix[0][3] );
-				tess.xyz[baseVertex][1] += fBoneWeight * ( DotProduct( bone->matrix[1], v->vertCoords ) + bone->matrix[1][3] );
-				tess.xyz[baseVertex][2] += fBoneWeight * ( DotProduct( bone->matrix[2], v->vertCoords ) + bone->matrix[2][3] );
-
-				tess.normal[baseVertex][0] += fBoneWeight * DotProduct( bone->matrix[0], v->normal );
-				tess.normal[baseVertex][1] += fBoneWeight * DotProduct( bone->matrix[1], v->normal );
-				tess.normal[baseVertex][2] += fBoneWeight * DotProduct( bone->matrix[2], v->normal );
-			}
-
-			tess.texCoords[baseVertex][0][0] = pTexCoords[j].texCoords[0];
-			tess.texCoords[baseVertex][0][1] = pTexCoords[j].texCoords[1];
-		}
+		tess.texCoords[baseVertex + j][0][0] = pTexCoords[j].texCoords[0];
+		tess.texCoords[baseVertex + j][0][1] = pTexCoords[j].texCoords[1];
 	}
-	else
-	{
-#endif
-		float fTotalWeight;
-		float fBoneWeight;
-		float t1;
-		float t2;
-		const mdxaBone_t *bone;
-		const mdxaBone_t *bone2;
-		for ( j = 0; j < numVerts; j++, baseVertex++,v++ )
-		{
 
-			bone = &bones->EvalRender(piBoneReferences[G2_GetVertBoneIndex( v, 0 )]);
-			int iNumWeights = G2_GetVertWeights( v );
-			tess.normal[baseVertex][0] = DotProduct( bone->matrix[0], v->normal );
-			tess.normal[baseVertex][1] = DotProduct( bone->matrix[1], v->normal );
-			tess.normal[baseVertex][2] = DotProduct( bone->matrix[2], v->normal );
-
-			if (iNumWeights==1)
-			{
-				tess.xyz[baseVertex][0] = ( DotProduct( bone->matrix[0], v->vertCoords ) + bone->matrix[0][3] );
-				tess.xyz[baseVertex][1] = ( DotProduct( bone->matrix[1], v->vertCoords ) + bone->matrix[1][3] );
-				tess.xyz[baseVertex][2] = ( DotProduct( bone->matrix[2], v->vertCoords ) + bone->matrix[2][3] );
-			}
-			else
-			{
-				fBoneWeight = G2_GetVertBoneWeightNotSlow( v, 0);
-				if (iNumWeights==2)
-				{
-					bone2 = &bones->EvalRender(piBoneReferences[G2_GetVertBoneIndex( v, 1 )]);
-					/*
-					useless transposition
-					tess.xyz[baseVertex][0] =
-					v[0]*(w*(bone->matrix[0][0]-bone2->matrix[0][0])+bone2->matrix[0][0])+
-					v[1]*(w*(bone->matrix[0][1]-bone2->matrix[0][1])+bone2->matrix[0][1])+
-					v[2]*(w*(bone->matrix[0][2]-bone2->matrix[0][2])+bone2->matrix[0][2])+
-					w*(bone->matrix[0][3]-bone2->matrix[0][3]) + bone2->matrix[0][3];
-					*/
-					t1 = ( DotProduct( bone->matrix[0], v->vertCoords ) + bone->matrix[0][3] );
-					t2 = ( DotProduct( bone2->matrix[0], v->vertCoords ) + bone2->matrix[0][3] );
-					tess.xyz[baseVertex][0] = fBoneWeight * (t1-t2) + t2;
-					t1 = ( DotProduct( bone->matrix[1], v->vertCoords ) + bone->matrix[1][3] );
-					t2 = ( DotProduct( bone2->matrix[1], v->vertCoords ) + bone2->matrix[1][3] );
-					tess.xyz[baseVertex][1] = fBoneWeight * (t1-t2) + t2;
-					t1 = ( DotProduct( bone->matrix[2], v->vertCoords ) + bone->matrix[2][3] );
-					t2 = ( DotProduct( bone2->matrix[2], v->vertCoords ) + bone2->matrix[2][3] );
-					tess.xyz[baseVertex][2] = fBoneWeight * (t1-t2) + t2;
-				}
-				else
-				{
-
-					tess.xyz[baseVertex][0] = fBoneWeight * ( DotProduct( bone->matrix[0], v->vertCoords ) + bone->matrix[0][3] );
-					tess.xyz[baseVertex][1] = fBoneWeight * ( DotProduct( bone->matrix[1], v->vertCoords ) + bone->matrix[1][3] );
-					tess.xyz[baseVertex][2] = fBoneWeight * ( DotProduct( bone->matrix[2], v->vertCoords ) + bone->matrix[2][3] );
-
-					fTotalWeight=fBoneWeight;
-					for (k=1; k < iNumWeights-1 ; k++)
-					{
-						bone = &bones->EvalRender(piBoneReferences[G2_GetVertBoneIndex( v, k )]);
-						fBoneWeight = G2_GetVertBoneWeightNotSlow( v, k);
-						fTotalWeight += fBoneWeight;
-
-						tess.xyz[baseVertex][0] += fBoneWeight * ( DotProduct( bone->matrix[0], v->vertCoords ) + bone->matrix[0][3] );
-						tess.xyz[baseVertex][1] += fBoneWeight * ( DotProduct( bone->matrix[1], v->vertCoords ) + bone->matrix[1][3] );
-						tess.xyz[baseVertex][2] += fBoneWeight * ( DotProduct( bone->matrix[2], v->vertCoords ) + bone->matrix[2][3] );
-					}
-					bone = &bones->EvalRender(piBoneReferences[G2_GetVertBoneIndex( v, k )]);
-					fBoneWeight	= 1.0f-fTotalWeight;
-
-					tess.xyz[baseVertex][0] += fBoneWeight * ( DotProduct( bone->matrix[0], v->vertCoords ) + bone->matrix[0][3] );
-					tess.xyz[baseVertex][1] += fBoneWeight * ( DotProduct( bone->matrix[1], v->vertCoords ) + bone->matrix[1][3] );
-					tess.xyz[baseVertex][2] += fBoneWeight * ( DotProduct( bone->matrix[2], v->vertCoords ) + bone->matrix[2][3] );
-				}
-			}
-
-			tess.texCoords[baseVertex][0][0] = pTexCoords[j].texCoords[0];
-			tess.texCoords[baseVertex][0][1] = pTexCoords[j].texCoords[1];
-		}
-#if 0
-	}
-#endif
 
 #ifdef _G2_GORE
-	CRenderableSurface *storeSurf = surf;
-
-	while (surf->goreChain)
+	while (surf->goreChain && !surf->columns)
 	{
 		surf=(CRenderableSurface *)surf->goreChain;
 		if (surf->alternateTex)
@@ -3814,16 +3929,6 @@ void RB_SurfaceGhoul( CRenderableSurface *surf )
 			assert(0);
 		}
 
-	}
-
-	// NOTE: This is required because a ghoul model might need to be rendered twice a frame (don't cringe,
-	// it's not THAT bad), so we only delete it when doing the glow pass. Warning though, this assumes that
-	// the glow is rendered _second_!!! If that changes, change this!
-	extern bool g_bRenderGlowingObjects;
-	extern bool g_bDynamicGlowSupported;
-	if ( !tess.shader->hasGlow || g_bRenderGlowingObjects || !g_bDynamicGlowSupported || !r_DynamicGlow->integer )
-	{
-		delete storeSurf;
 	}
 #endif
 

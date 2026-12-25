@@ -352,7 +352,7 @@ RE_AddLightToScene
 // newjk: entity excluded as a caster into this light's own shadow
 void RE_AddLightToScene( const vec3_t org, float intensity, float r, float g, float b, int noShadowFromEntity ) {
 	// newjk: entity excluded as a caster into this light's own shadow
-	RE_AddDynamicLightToScene( org, intensity, r, g, b, qfalse, noShadowFromEntity );
+	RE_AddDynamicLightToScene( org, intensity, r, g, b, qfalse, noShadowFromEntity & ~LIGHT_LOWEND_WALLS );
 }
 
 /*

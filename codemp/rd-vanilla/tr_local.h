@@ -62,6 +62,7 @@ typedef struct dlight_s {
 	float			mProjRadius;		// desired radius of light
 
 	int				additive;			// texture detail is lost tho when the lightmap is dark
+	bool			onWalls;			// projected on world surfaces, not only lighting models
 
 	vec3_t			transformed;		// origin in local coordinate system
 	vec3_t			mProjTransformed;	// projected light's origin in local coordinate system
@@ -426,6 +427,13 @@ typedef struct fogParms_s {
 	float	depthForOpaque;
 } fogParms_t;
 
+// can sprites of different entities share a batch with this shader?
+typedef enum {
+	SPRITEMERGE_NEVER,
+	SPRITEMERGE_SAMETIME,	// only if their shaderTime is equal
+	SPRITEMERGE_ALWAYS
+} spriteMerge_t;
+
 typedef struct shader_s {
 	char		name[MAX_QPATH];		// game path, including extension
 	int			lightmapIndex[MAXLIGHTMAPS];	// for a shader to match, both name and lightmapIndex must match
@@ -446,6 +454,7 @@ typedef struct shader_s {
 										// the same name, we don't try looking for it again
 	bool		explicitlyDefined;		// found in a .shader file
 	bool		entityMergable;			// merge across entites optimizable (smoke, blood)
+	spriteMerge_t	spriteMerge;
 
 	skyParms_t	*sky;
 	fogParms_t	*fogParms;
@@ -473,6 +482,7 @@ typedef struct shader_s {
 
 	// True if this shader has a stage with glow in it (just an optimization).
 	bool hasGlow;
+	bool		hasVideoMap;			// True if this shader has a stage playing a video.
 
 	struct shader_s *remappedShader;                  // current shader this one is remapped too
 	struct	shader_s	*next;
@@ -647,7 +657,7 @@ typedef struct srfGridMesh_s {
 	surfaceType_t	surfaceType;
 
 	// dynamic lighting information
-	int				dlightBits;
+	int				dlightBits[2];
 
 	// culling information
 	vec3_t			meshBounds[2];
@@ -674,12 +684,15 @@ typedef struct srfSurfaceFace_s {
 	cplane_t	plane;
 
 	// dynamic lighting information
-	int			dlightBits;
+	int			dlightBits[2];
 
 	// triangle definitions (no normals at points)
 	int			numPoints;
 	int			numIndices;
 	int			ofsIndices;
+
+	vec3_t		bounds[2];
+
 	float		points[1][VERTEXSIZE];	// variable sized
 										// there is a variable length list of indices here also
 } srfSurfaceFace_t;
@@ -689,7 +702,7 @@ typedef struct srfTriangles_s {
 	surfaceType_t	surfaceType;
 
 	// dynamic lighting information
-	int				dlightBits;
+	int				dlightBits[2];
 
 	// culling information (FIXME: use this!)
 	vec3_t			bounds[2];
@@ -843,6 +856,7 @@ void		R_Modellist_f (void);
 
 #define	MAX_DRAWIMAGES			2048
 #define	MAX_LIGHTMAPS			256
+#define	MAX_LIGHTMAP_SHEETS		4		// many lightmaps in one image, their indexes start at MAX_LIGHTMAPS
 #define	MAX_SKINS				1024
 
 
@@ -895,6 +909,7 @@ typedef struct glstate_s {
 	int			currenttextures[2];
 	int			currenttmu;
 	qboolean	finishCalled;
+	qboolean	fogEnabled;
 	int			texEnv[2];
 	int			faceCulling;
 	uint32_t	glStateBits;
@@ -903,6 +918,7 @@ typedef struct glstate_s {
 
 typedef struct backEndCounters_s {
 	int		c_surfaces, c_shaders, c_vertexes, c_indexes, c_totalIndexes;
+	int		c_draws;
 	float	c_overDraw;
 
 	int		c_dlightVertexes;
@@ -1000,7 +1016,7 @@ typedef struct trGlobals_s {
 	shader_t				*sunShader;
 
 	int						numLightmaps;
-	image_t					*lightmaps[MAX_LIGHTMAPS];
+	image_t					*lightmaps[MAX_LIGHTMAPS + MAX_LIGHTMAP_SHEETS];
 
 	trRefEntity_t			*currentEntity;
 	trRefEntity_t			worldEntity;		// point currentEntity at this when rendering world
@@ -1214,6 +1230,7 @@ extern	cvar_t	*r_clear;						// force screen clear every frame
 
 extern	cvar_t	*r_shadows;						// controls shadows: 0 = none, 1 = blur, 2 = stencil, 3 = black planar projection
 extern	cvar_t	*r_flares;						// light flares
+extern	cvar_t	*r_potato;						// trade looks for speed on old PCs
 
 extern	cvar_t	*r_intensity;
 
@@ -1526,6 +1543,12 @@ void	GL_CheckErrors( void );
 void	GL_State( uint32_t stateVector );
 void	GL_TexEnv( int env );
 void	GL_Cull( int cullType );
+void	GL_Fog( qboolean enable );
+float	R_TextureAnisotropy( void );
+float	R_LodScale( void );
+
+void	R_SimplifyModel( model_t *mod );
+void	*G2_FindSurface( void *mod, int index, int lod );
 
 #define GLS_SRCBLEND_ZERO						0x00000001
 #define GLS_SRCBLEND_ONE						0x00000002
@@ -1779,6 +1802,11 @@ LIGHTS
 ============================================================
 */
 
+static inline bool R_ShaderPlaysVideo( const shader_t *shader ) {
+	return shader->hasVideoMap || ( shader->remappedShader && shader->remappedShader->hasVideoMap );
+}
+
+qboolean	R_DlightOffScreen( const dlight_t *dl, const cplane_t *frustum );
 void R_DlightBmodel( bmodel_t *bmodel, bool NoLight );
 void R_SetupEntityLighting( const trRefdef_t *refdef, trRefEntity_t *ent );
 void R_TransformDlights( int count, dlight_t *dl, orientationr_t *ori );
@@ -1861,7 +1889,7 @@ void RE_SetNextEntityNum( int entityNum );
 int RE_GetSurfaceCount( void );
 void RE_AddMiniRefEntityToScene( const miniRefEntity_t *ent );
 void RE_AddPolyToScene( qhandle_t hShader , int numVerts, const polyVert_t *verts, int num );
-// noShadowFromEntity is accepted for signature parity and ignored in this backend
+// noShadowFromEntity: only its LIGHT_LOWEND_WALLS bit matters in this backend
 void RE_AddLightToScene( const vec3_t org, float intensity, float r, float g, float b, int noShadowFromEntity );
 void RE_AddAdditiveLightToScene( const vec3_t org, float intensity, float r, float g, float b );
 void RE_RenderScene( const refdef_t *fd );
@@ -1877,6 +1905,8 @@ ANIMATED MODELS
 /*
 Ghoul2 Insert Start
 */
+void R_ResetGhoul2RenderableSurfaces( void );
+
 class CRenderableSurface
 {
 public:
@@ -1885,6 +1915,7 @@ public:
 #else
 	const int		ident;			// ident of this surface - required so the materials renderer knows what sort of surface this refers to
 #endif
+	const void		*columns;		// this frame's bones, if it is drawn on a second core
 	CBoneCache 		*boneCache;
 	mdxmSurface_t	*surfaceData;	// pointer to surface data loaded into file - only used by client renderer DO NOT USE IN GAME SIDE - if there is a vid restart this will be out of wack on the game
 #ifdef _G2_GORE
@@ -1901,6 +1932,7 @@ public:
 	{
 		ident	 = src.ident;
 		boneCache = src.boneCache;
+		columns = src.columns;
 		surfaceData = src.surfaceData;
 		alternateTex = src.alternateTex;
 		goreChain = src.goreChain;
@@ -1911,6 +1943,7 @@ public:
 
 CRenderableSurface():
 	ident(SF_MDX),
+	columns(0),
 	boneCache(0),
 #ifdef _G2_GORE
 	surfaceData(0),

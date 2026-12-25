@@ -24,6 +24,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // tr_shade.c
 
 #include "tr_local.h"
+#include "tr_smp.h"
 #include "tr_quicksprite.h"
 
 #include <algorithm>
@@ -172,8 +173,10 @@ instead of using the single glDrawElements call that may be inefficient
 without compiled vertex arrays.
 ==================
 */
-static void R_DrawElements( int numIndexes, const glIndex_t *indexes ) {
+static void R_DrawElements( int numIndexes, const glIndex_t *indexes, int numVertexes ) {
 	int		primitives;
+
+	backEnd.pc.c_draws++;
 
 	primitives = r_primitives->integer;
 
@@ -188,6 +191,10 @@ static void R_DrawElements( int numIndexes, const glIndex_t *indexes ) {
 
 
 	if ( primitives == 2 ) {
+		if ( qglDrawRangeElements ) {	// saves the driver from searching the indexes for the range
+			qglDrawRangeElements( GL_TRIANGLES, 0, numVertexes - 1, numIndexes, GL_INDEX_TYPE, indexes );
+			return;
+		}
 		qglDrawElements( GL_TRIANGLES,
 						numIndexes,
 						GL_INDEX_TYPE,
@@ -239,7 +246,7 @@ void R_BindAnimatedImage( textureBundle_t *bundle ) {
 		return;
 	}
 
-	if ((r_fullbright->value /*|| tr.refdef.doFullbright */) && bundle->isLightmap)
+	if ((r_fullbright->value /*|| backEnd.refdef.doFullbright */) && bundle->isLightmap)
 	{
 		GL_Bind( tr.whiteImage );
 		return;
@@ -316,7 +323,7 @@ static void DrawTris (shaderCommands_t *input) {
 		GLimp_LogComment( "glLockArraysEXT\n" );
 	}
 
-	R_DrawElements( input->numIndexes, input->indexes );
+	R_DrawElements( input->numIndexes, input->indexes, input->numVertexes );
 
 	if (qglUnlockArraysEXT) {
 		qglUnlockArraysEXT();
@@ -431,7 +438,7 @@ static void DrawMultitextured( shaderCommands_t *input, int stage ) {
 
 	R_BindAnimatedImage( &pStage->bundle[1] );
 
-	R_DrawElements( input->numIndexes, input->indexes );
+	R_DrawElements( input->numIndexes, input->indexes, input->numVertexes );
 
 	//
 	// disable texturing on TEXTURE1, then select TEXTURE0
@@ -453,10 +460,11 @@ static void ProjectDlightTexture2( void ) {
 	int		i, l;
 	vec3_t	origin;
 	byte	clipBits[SHADER_MAX_VERTEXES];
-	float	texCoordsArray[SHADER_MAX_VERTEXES][2];
-	float	oldTexCoordsArray[SHADER_MAX_VERTEXES][2];
-	float	vertCoordsArray[SHADER_MAX_VERTEXES][4];
-	unsigned int		colorArray[SHADER_MAX_VERTEXES];
+	// three per triangle, too big for the stack
+	static float	texCoordsArray[SHADER_MAX_INDEXES][2];
+	static float	oldTexCoordsArray[SHADER_MAX_INDEXES][2];
+	static float	vertCoordsArray[SHADER_MAX_INDEXES][4];
+	static unsigned int		colorArray[SHADER_MAX_INDEXES];
 	glIndex_t	hitIndexes[SHADER_MAX_INDEXES];
 	int		numIndexes;
 	float	radius;
@@ -489,6 +497,9 @@ static void ProjectDlightTexture2( void ) {
 		}
 
 		dl = &backEnd.refdef.dlights[l];
+		if ( !dl->onWalls || R_DlightOffScreen( dl, backEnd.viewParms.frustum ) ) {
+			continue;
+		}
 		VectorCopy( dl->transformed, origin );
 		radius = dl->radius;
 
@@ -639,11 +650,6 @@ static void ProjectDlightTexture2( void ) {
 			hitIndexes[numIndexes+1] = numIndexes+1;
 			hitIndexes[numIndexes+2] = numIndexes+2;
 			numIndexes += 3;
-
-			if (numIndexes>=SHADER_MAX_VERTEXES-3)
-			{
-				break; // we are out of space, so we are done :)
-			}
 		}
 
 		if ( !numIndexes ) {
@@ -656,11 +662,11 @@ static void ProjectDlightTexture2( void ) {
 			tr.world &&
 			(tess.fogNum == tr.world->globalFog || tess.fogNum == tr.world->numfogs))
 		{
-			fogging = qglIsEnabled(GL_FOG);
+			fogging = glState.fogEnabled;
 
 			if (fogging)
 			{
-				qglDisable(GL_FOG);
+				GL_Fog( qfalse );
 			}
 		}
 		else
@@ -723,7 +729,7 @@ static void ProjectDlightTexture2( void ) {
 
 			GL_State(GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHFUNC_EQUAL);// | GLS_ATEST_GT_0);
 
-			R_DrawElements( numIndexes, hitIndexes );
+			R_DrawElements( numIndexes, hitIndexes, numIndexes );
 
 			qglDisable( GL_TEXTURE_2D );
 			GL_SelectTexture(0);
@@ -746,12 +752,12 @@ static void ProjectDlightTexture2( void ) {
 				GL_State( GLS_SRCBLEND_DST_COLOR | GLS_DSTBLEND_ONE | GLS_DEPTHFUNC_EQUAL );
 			}
 
-			R_DrawElements( numIndexes, hitIndexes );
+			R_DrawElements( numIndexes, hitIndexes, numIndexes );
 		}
 
 		if (fogging)
 		{
-			qglEnable(GL_FOG);
+			GL_Fog( qtrue );
 		}
 
 		backEnd.pc.c_totalIndexes += numIndexes;
@@ -774,7 +780,7 @@ static void ProjectDlightTexture( void ) {
 	float	*texCoords;
 	byte	*colors;
 	byte	clipBits[SHADER_MAX_VERTEXES];
-	float	texCoordsArray[SHADER_MAX_VERTEXES][2];
+	static float	texCoordsArray[SHADER_MAX_VERTEXES][2];
 	byte	colorArray[SHADER_MAX_VERTEXES][4];
 	glIndex_t	hitIndexes[SHADER_MAX_INDEXES];
 	int		numIndexes;
@@ -799,6 +805,9 @@ static void ProjectDlightTexture( void ) {
 		colors = colorArray[0];
 
 		dl = &backEnd.refdef.dlights[l];
+		if ( !dl->onWalls || R_DlightOffScreen( dl, backEnd.viewParms.frustum ) ) {
+			continue;
+		}
 		VectorCopy( dl->transformed, origin );
 		radius = dl->radius;
 		scale = 1.0f / radius;
@@ -1008,11 +1017,11 @@ static void ProjectDlightTexture( void ) {
 			tr.world &&
 			(tess.fogNum == tr.world->globalFog || tess.fogNum == tr.world->numfogs))
 		{
-			fogging = qglIsEnabled(GL_FOG);
+			fogging = glState.fogEnabled;
 
 			if (fogging)
 			{
-				qglDisable(GL_FOG);
+				GL_Fog( qfalse );
 			}
 		}
 		else
@@ -1064,7 +1073,7 @@ static void ProjectDlightTexture( void ) {
 
 			GL_State(GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHFUNC_EQUAL);// | GLS_ATEST_GT_0);
 
-			R_DrawElements( numIndexes, hitIndexes );
+			R_DrawElements( numIndexes, hitIndexes, tess.numVertexes );
 
 			qglDisable( GL_TEXTURE_2D );
 			GL_SelectTexture(0);
@@ -1087,12 +1096,12 @@ static void ProjectDlightTexture( void ) {
 				GL_State( GLS_SRCBLEND_DST_COLOR | GLS_DSTBLEND_ONE | GLS_DEPTHFUNC_EQUAL );
 			}
 
-			R_DrawElements( numIndexes, hitIndexes );
+			R_DrawElements( numIndexes, hitIndexes, tess.numVertexes );
 		}
 
 		if (fogging)
 		{
-			qglEnable(GL_FOG);
+			GL_Fog( qtrue );
 		}
 
 		backEnd.pc.c_totalIndexes += numIndexes;
@@ -1134,7 +1143,7 @@ static void RB_FogPass( void ) {
 		GL_State( GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA );
 	}
 
-	R_DrawElements( tess.numIndexes, tess.indexes );
+	R_DrawElements( tess.numIndexes, tess.indexes, tess.numVertexes );
 }
 
 /*
@@ -1313,7 +1322,7 @@ static void ComputeColors( shaderStage_t *pStage, int forceRGBGen )
 			for (i = 0; i < tess.numVertexes; i++)
 			{
 				byteAlias_t *baDest = (byteAlias_t *)&tess.svars.colors[i],
-					*baSource = (byteAlias_t *)&styleColors[pStage->lightmapStyle];
+					*baSource = (byteAlias_t *)&backStyleColors[pStage->lightmapStyle];
 				baDest->i = baSource->i;
 			}
 			break;
@@ -1437,6 +1446,16 @@ avoidGen:
 	}
 }
 
+static void CopyTexCoords( float *out, int set ) {
+	const float	*in = tess.texCoords[0][set];
+	const int	numVertexes = tess.numVertexes;
+
+	for ( int i = 0 ; i < numVertexes ; i++, out += 2, in += NUM_TEX_COORDS * 2 ) {
+		out[0] = in[0];
+		out[1] = in[1];
+	}
+}
+
 /*
 ===============
 ComputeTexCoords
@@ -1466,34 +1485,19 @@ static void ComputeTexCoords( shaderStage_t *pStage ) {
 			memset( tess.svars.texcoords[b], 0, sizeof( float ) * 2 * tess.numVertexes );
 			break;
 		case TCGEN_TEXTURE:
-			for ( i = 0 ; i < tess.numVertexes ; i++ ) {
-				tess.svars.texcoords[b][i][0] = tess.texCoords[i][0][0];
-				tess.svars.texcoords[b][i][1] = tess.texCoords[i][0][1];
-			}
+			CopyTexCoords( texcoords, 0 );
 			break;
 		case TCGEN_LIGHTMAP:
-			for ( i = 0 ; i < tess.numVertexes ; i++,texcoords+=2 ) {
-				texcoords[0] = tess.texCoords[i][1][0];
-				texcoords[1] = tess.texCoords[i][1][1];
-			}
+			CopyTexCoords( texcoords, 1 );
 			break;
 		case TCGEN_LIGHTMAP1:
-			for ( i = 0 ; i < tess.numVertexes ; i++,texcoords+=2 ) {
-				texcoords[0] = tess.texCoords[i][2][0];
-				texcoords[1] = tess.texCoords[i][2][1];
-			}
+			CopyTexCoords( texcoords, 2 );
 			break;
 		case TCGEN_LIGHTMAP2:
-			for ( i = 0 ; i < tess.numVertexes ; i++,texcoords+=2 ) {
-				texcoords[0] = tess.texCoords[i][3][0];
-				texcoords[1] = tess.texCoords[i][3][1];
-			}
+			CopyTexCoords( texcoords, 3 );
 			break;
 		case TCGEN_LIGHTMAP3:
-			for ( i = 0 ; i < tess.numVertexes ; i++,texcoords+=2 ) {
-				texcoords[0] = tess.texCoords[i][4][0];
-				texcoords[1] = tess.texCoords[i][4][1];
-			}
+			CopyTexCoords( texcoords, 4 );
 			break;
 		case TCGEN_VECTOR:
 			for ( i = 0 ; i < tess.numVertexes ; i++ ) {
@@ -1617,20 +1621,20 @@ static void RB_IterateStagesGeneric( shaderCommands_t *input )
 	{	// only gl fog global fog and the "special fog"
 		fog = tr.world->fogs + tess.fogNum;
 
-		if (tr.rangedFog)
+		if (backRangedFog)
 		{ //ranged fog, used for sniper scope
 			float fStart = fog->parms.depthForOpaque;
 
-			if (tr.rangedFog < 0.0f)
+			if (backRangedFog < 0.0f)
 			{ //special designer override
-				fStart = -tr.rangedFog;
+				fStart = -backRangedFog;
 			}
 			else
 			{
-				//the greater tr.rangedFog is, the more fog we will get between the view point and cull distance
-				if ((cullDist-fStart) < tr.rangedFog)
+				//the greater backRangedFog is, the more fog we will get between the view point and cull distance
+				if ((cullDist-fStart) < backRangedFog)
 				{ //assure a minimum range between fog beginning and cutoff distance
-					fStart = cullDist-tr.rangedFog;
+					fStart = cullDist-backRangedFog;
 
 					if (fStart < 16.0f)
 					{
@@ -1658,7 +1662,7 @@ static void RB_IterateStagesGeneric( shaderCommands_t *input )
 		{
 			qglFogfv(GL_FOG_COLOR, fog->parms.color);
 		}
-		qglEnable(GL_FOG);
+		GL_Fog( qtrue );
 		UseGLFog = true;
 	}
 
@@ -1818,7 +1822,7 @@ static void RB_IterateStagesGeneric( shaderCommands_t *input )
 			//
 			// draw
 			//
-			R_DrawElements( input->numIndexes, input->indexes );
+			R_DrawElements( input->numIndexes, input->indexes, input->numVertexes );
 
 			if (lStencilled)
 			{ //re-enable the color buffer, disable stencil test
@@ -1838,8 +1842,6 @@ static void RB_IterateStagesGeneric( shaderCommands_t *input )
 /*
 ** RB_StageIteratorGeneric
 */
-extern std::vector<trRefEntity_t *> forceWhiteEnts;
-extern std::vector<FullbrightEnt> fullbrightPlayers;
 void RB_StageIteratorGeneric( void )
 {
 	shaderCommands_t *input;
@@ -1855,8 +1857,8 @@ void RB_StageIteratorGeneric( void )
 		if (!Q_stricmpn(input->shader->name + 7, "weapons2/", 9)) {
 			isWeapon = true;
 			if (!forceFullbright && !forceFullbrightWhiteShader) {
-				auto fullbrightPlayer = std::find_if(fullbrightPlayers.begin(), fullbrightPlayers.end(), [&](const FullbrightEnt &p) { return p.ent == backEnd.currentEntity; });
-				if (fullbrightPlayer != fullbrightPlayers.end()) {
+				auto fullbrightPlayer = std::find_if(backFullbrightPlayers.begin(), backFullbrightPlayers.end(), [&](const FullbrightEnt &p) { return p.ent == backEnd.currentEntity; });
+				if (fullbrightPlayer != backFullbrightPlayers.end()) {
 					// this is a non-fullbright weapon held by a fullbright player
 					backupFullbrightPlayer = FullbrightEnt(backEnd.currentEntity);
 					VectorCopy(fullbrightPlayer->ambientLight, backEnd.currentEntity->ambientLight);
@@ -1869,8 +1871,8 @@ void RB_StageIteratorGeneric( void )
 		}
 
 		if (!overridingFullbrightEnt && !(isWeapon && forceFullbright && !forceFullbrightWhiteShader)) {
-			auto forceWhite = std::find(forceWhiteEnts.begin(), forceWhiteEnts.end(), backEnd.currentEntity);
-			if (forceWhite != forceWhiteEnts.end()) {
+			auto forceWhite = std::find(backForceWhiteEnts.begin(), backForceWhiteEnts.end(), backEnd.currentEntity);
+			if (forceWhite != backForceWhiteEnts.end()) {
 				VectorCopy(backEnd.currentEntity->ambientLight, forceFullbrightColor);
 				forceFullbright = forceFullbrightWhiteShader = true;
 			}
@@ -1882,7 +1884,7 @@ void RB_StageIteratorGeneric( void )
 	//
 	// log this call
 	//
-	if ( r_logFile->integer )
+	if ( r_logFile->integer && !SMP_OnThread() )
 	{
 		// don't just call LogComment, or we will get
 		// a call to va() every frame!
@@ -1989,7 +1991,7 @@ void RB_StageIteratorGeneric( void )
 	}
 
 	// Now check for surfacesprites.
-	if (r_surfaceSprites->integer)
+	if (r_surfaceSprites->integer && !r_potato->integer)
 	{
 		for ( stage = 1; stage < tess.shader->numUnfoggedPasses; stage++ )
 		{
@@ -2001,12 +2003,7 @@ void RB_StageIteratorGeneric( void )
 	}
 
 	//don't disable the hardware fog til after we do surface sprites
-	if (r_drawfog->value == 2 &&
-		tess.fogNum && tess.shader->fogPass &&
-		(tess.fogNum == tr.world->globalFog || tess.fogNum == tr.world->numfogs))
-	{
-		qglDisable(GL_FOG);
-	}
+	GL_Fog( qfalse );
 
 	forceFullbright = forceFullbrightWhiteShader = false;
 
@@ -2048,7 +2045,7 @@ void RB_EndSurface( void ) {
 		return;
 	}
 
-	if ( skyboxportal )
+	if ( backSkyboxPortal )
 	{
 		// world
 		if(!(backEnd.refdef.rdflags & RDF_SKYBOXPORTAL))
@@ -2061,7 +2058,7 @@ void RB_EndSurface( void ) {
 		// portal sky
 		else
 		{
-			if(!drawskyboxportal)
+			if(!backDrawSkyboxPortal)
 			{
 				if( !(tess.currentStageIteratorFunc == RB_StageIteratorSky))
 				{	// /only/ process sky tris

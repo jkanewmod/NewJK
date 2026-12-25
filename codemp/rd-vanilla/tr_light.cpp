@@ -24,6 +24,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // tr_light.c
 
 #include "tr_local.h"
+#include "tr_smp.h"
 #include <vector>
 
 #define	DLIGHT_AT_RADIUS		16
@@ -54,6 +55,19 @@ void R_TransformDlights( int count, dlight_t *dl, orientationr_t *ori) {
 	}
 }
 
+// true if nothing the light reaches is in this view
+qboolean R_DlightOffScreen( const dlight_t *dl, const cplane_t *frustum ) {
+	for ( int i = 0 ; i < 4 ; i++ ) {
+		const cplane_t *frust = &frustum[i];
+
+		if ( DotProduct( dl->origin, frust->normal ) - frust->dist < -dl->radius ) {
+			return qtrue;
+		}
+	}
+
+	return qfalse;
+}
+
 /*
 =============
 R_DlightBmodel
@@ -76,6 +90,10 @@ void R_DlightBmodel( bmodel_t *bmodel, bool NoLight )
 	{
 		for ( i=0 ; i<tr.refdef.num_dlights ; i++ ) {
 			dl = &tr.refdef.dlights[i];
+
+			if ( !dl->onWalls ) {
+				continue;
+			}
 
 			// see if the point is close enough to the bounds to matter
 			for ( j = 0 ; j < 3 ; j++ ) {
@@ -102,11 +120,11 @@ void R_DlightBmodel( bmodel_t *bmodel, bool NoLight )
 	for ( i = 0 ; i < bmodel->numSurfaces ; i++ ) {
 		surf = bmodel->firstSurface + i;
 		if ( *surf->data == SF_FACE ) {
-			((srfSurfaceFace_t *)surf->data)->dlightBits = mask;
+			((srfSurfaceFace_t *)surf->data)->dlightBits[smpFrame] = mask;
 		} else if ( *surf->data == SF_GRID ) {
-			((srfGridMesh_t *)surf->data)->dlightBits = mask;
+			((srfGridMesh_t *)surf->data)->dlightBits[smpFrame] = mask;
 		} else if ( *surf->data == SF_TRIANGLES ) {
-			((srfTriangles_t *)surf->data)->dlightBits = mask;
+			((srfTriangles_t *)surf->data)->dlightBits[smpFrame] = mask;
 		}
 	}
 }

@@ -22,6 +22,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 */
 
 #include "tr_local.h"
+#include "tr_smp.h"
 
 
 /*
@@ -201,11 +202,11 @@ void RB_ShadowTessEnd( void )
 	dlight_t *dl;
 
 	R_TransformDlights( backEnd.refdef.num_dlights, backEnd.refdef.dlights, &backEnd.ori );
-/*	while (i < tr.refdef.num_dlights)
+/*	while (i < backEnd.refdef.num_dlights)
 	{
 		if (tess.dlightBits & (1 << i))
 		{
-			dl = &tr.refdef.dlights[i];
+			dl = &backEnd.refdef.dlights[i];
 
 			RB_DoShadowTessEnd(dl->transformed);
 		}
@@ -213,7 +214,7 @@ void RB_ShadowTessEnd( void )
 		i++;
 	}
 	*/
-			dl = &tr.refdef.dlights[0];
+			dl = &backEnd.refdef.dlights[0];
 
 			RB_DoShadowTessEnd(dl->transformed);
 
@@ -525,6 +526,26 @@ void RB_ProjectionShadowDeform( void ) {
 	}
 }
 
+// copy part of the screen into tr.screenImage, reallocating it only when the size changes
+void RB_CopyToScreenImage( int x, int y, int width, int height )
+{
+	image_t *image = tr.screenImage;
+
+	GL_Bind( image );
+	if ( width > 0 && height > 0 && width == image->width && height == image->height )
+	{
+		qglCopyTexSubImage2D( GL_TEXTURE_2D, 0, 0, 0, x, y, width, height );
+		return;
+	}
+
+	qglCopyTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA8, x, y, width, height, 0 );
+	if ( width >= 0 && height >= 0 && width <= glConfig.maxTextureSize && height <= glConfig.maxTextureSize )
+	{
+		image->width = width;
+		image->height = height;
+	}
+}
+
 //update tr.screenImage
 void RB_CaptureScreenImage(void)
 {
@@ -534,7 +555,6 @@ void RB_CaptureScreenImage(void)
 	int y = glConfig.vidHeight/2;
 	int cX, cY;
 
-	GL_Bind( tr.screenImage );
 	//using this method, we could pixel-filter the texture and all sorts of crazy stuff.
 	//but, it is slow as hell.
 	/*
@@ -586,7 +606,7 @@ void RB_CaptureScreenImage(void)
 		cY = 0;
 	}
 
-	qglCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16, cX, cY, radX, radY, 0);
+	RB_CopyToScreenImage( cX, cY, radX, radY );
 }
 
 //yeah.. not really shadow-related.. but it's stencil-related. -rww
@@ -634,14 +654,14 @@ void RB_DistortionFill(void)
 	}
 	else
 	{ //do slow stretchy effect
-		spost = sin(tr.refdef.time*0.0005f);
+		spost = sin(backEnd.refdef.time*0.0005f);
 		if (spost < 0.0f)
 		{
 			spost = -spost;
 		}
 		spost *= 0.2f;
 
-		spost2 = sin(tr.refdef.time*0.0005f);
+		spost2 = sin(backEnd.refdef.time*0.0005f);
 		if (spost2 < 0.0f)
 		{
 			spost2 = -spost2;
@@ -686,14 +706,14 @@ void RB_DistortionFill(void)
 			GL_State(GLS_SRCBLEND_SRC_ALPHA|GLS_DSTBLEND_SRC_ALPHA);
 		}
 
-		spost = sin(tr.refdef.time*0.0008f);
+		spost = sin(backEnd.refdef.time*0.0008f);
 		if (spost < 0.0f)
 		{
 			spost = -spost;
 		}
 		spost *= 0.08f;
 
-		spost2 = sin(tr.refdef.time*0.0008f);
+		spost2 = sin(backEnd.refdef.time*0.0008f);
 		if (spost2 < 0.0f)
 		{
 			spost2 = -spost2;

@@ -720,7 +720,7 @@ void R_BuildSurfaceSpritesVBO( const world_t &worldData, int index )
 {
 	uint32_t i, j;
 
-	if ( !r_surfaceSprites->integer )
+	if ( !r_surfaceSprites->integer || r_potato->integer )
 		return;
 
 	// storage buffer

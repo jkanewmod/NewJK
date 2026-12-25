@@ -127,7 +127,7 @@ cvar_t	*cl_drawRecording;
 cvar_t *cl_discord;
 #endif
 
-cvar_t	*cl_fpsSaver;
+cvar_t	*r_potato;
 cvar_t	*r_pbrTextures;
 cvar_t	*cl_ratioFix;
 
@@ -1358,6 +1358,10 @@ static void CL_ArmVideoStartupMarker( void ) {
 
 		// the renderer owns which of its cvars are the demanding ones, so it applies them
 		Cvar_Set( "r_safeVideoStartup", "1" );
+		if ( prev != 'V' && prev != 'W' && !strcmp( CL_RendererLibrary(), DEFAULT_RENDER_LIBRARY ) && Cvar_VariableIntegerValue( "r_potato" ) > 1 ) {
+			Com_Printf( S_COLOR_YELLOW "r_potato is now 1, 2 may not work on this PC.\n\n" );
+			Cvar_Set( "r_potato", "1" );
+		}
 	}
 
 	if ( !strcmp( CL_RendererLibrary(), VULKAN_RENDER_LIBRARY ) )
@@ -3146,6 +3150,9 @@ void CL_InitRef( void ) {
 	ri.WIN_SetGamma = WIN_SetGamma;
     ri.WIN_Shutdown = WIN_Shutdown;
     ri.WIN_Present = WIN_Present;
+	ri.WIN_GL_MakeCurrent = WIN_GL_MakeCurrent;
+	ri.WIN_GL_Swap = WIN_GL_Swap;
+	ri.WIN_ChangesPending = WIN_ChangesPending;
 	ri.GL_GetProcAddress = WIN_GL_GetProcAddress;
 	ri.GL_ExtensionSupported = WIN_GL_ExtensionSupported;
 	ri.CL_SetRealResolution = CL_SetRealResolution;
@@ -3184,7 +3191,8 @@ void CL_InitRef( void ) {
 
 	// unpause so the cgame definately gets a snapshot and renders a frame
 	Cvar_Set( "cl_paused", "0" );
-	cl_fpsSaver = Cvar_Get("cl_fpsSaver", "0", CVAR_ARCHIVE | CVAR_LATCH);
+	r_potato = Cvar_Get( "r_potato", "0", CVAR_ARCHIVE | CVAR_LATCH, "Improve FPS for older PCs" );
+	Cvar_CheckRange( r_potato, 0, 2, qtrue );
 	r_pbrTextures = Cvar_Get( "r_pbrTextures", "1", CVAR_ARCHIVE | CVAR_LATCH );
 }
 

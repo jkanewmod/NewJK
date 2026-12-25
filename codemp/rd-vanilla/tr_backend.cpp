@@ -22,6 +22,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 */
 
 #include "tr_local.h"
+#include "tr_smp.h"
 #include "glext.h"
 #include "tr_WorldEffects.h"
 #include <vector>
@@ -34,6 +35,7 @@ bool tr_stencilled = false;
 extern qboolean tr_distortionPrePost; //tr_shadows.cpp
 extern qboolean tr_distortionNegate; //tr_shadows.cpp
 extern void RB_CaptureScreenImage(void); //tr_shadows.cpp
+extern void RB_CopyToScreenImage( int x, int y, int width, int height ); //tr_shadows.cpp
 extern void RB_DistortionFill(void); //tr_shadows.cpp
 static void RB_DrawGlowOverlay();
 static void RB_BlurGlowTexture();
@@ -74,7 +76,7 @@ void GL_Bind( image_t *image ) {
 	}
 
 	if ( glState.currenttextures[glState.currenttmu] != texnum ) {
-		image->frameUsed = tr.frameCount;
+		image->frameUsed = backFrameCount;
 		glState.currenttextures[glState.currenttmu] = texnum;
 		qglBindTexture (GL_TEXTURE_2D, texnum);
 	}
@@ -125,6 +127,19 @@ void GL_SelectTexture( int unit )
 	glState.currenttmu = unit;
 }
 
+
+/*
+** GL_Fog
+*/
+void GL_Fog( qboolean enable ) {
+	if ( glState.fogEnabled == enable )
+		return;
+	glState.fogEnabled = enable;
+	if ( enable )
+		qglEnable( GL_FOG );
+	else
+		qglDisable( GL_FOG );
+}
 
 /*
 ** GL_Cull
@@ -482,7 +497,7 @@ void RB_BeginDrawingView (void) {
 		tr_stencilled = false;
 	}
 
-	if (skyboxportal)
+	if (backSkyboxPortal)
 	{
 		if ( backEnd.refdef.rdflags & RDF_SKYBOXPORTAL )
 		{	// portal scene, clear whatever is necessary
@@ -504,7 +519,7 @@ void RB_BeginDrawingView (void) {
 		}
 	}
 
-	if ( tr.refdef.rdflags & RDF_AUTOMAP || (!( backEnd.refdef.rdflags & RDF_NOWORLDMODEL ) && r_DynamicGlow->integer && !g_bRenderGlowingObjects ) )
+	if ( backEnd.refdef.rdflags & RDF_AUTOMAP || (!( backEnd.refdef.rdflags & RDF_NOWORLDMODEL ) && r_DynamicGlow->integer && !g_bRenderGlowingObjects ) )
 	{
 		if (tr.world && tr.world->globalFog != -1)
 		{ //this is because of a bug in multiple scenes I think, it needs to clear for the second scene but it doesn't normally.
@@ -581,12 +596,12 @@ static inline bool R_WorldCoordToScreenCoordFloat(vec3_t worldCoord, float *x, f
 	xcenter = glConfig.vidWidth / 2;
 	ycenter = glConfig.vidHeight / 2;
 
-	//AngleVectors (tr.refdef.viewangles, vfwd, vright, vup);
-	VectorCopy(tr.refdef.viewaxis[0], vfwd);
-	VectorCopy(tr.refdef.viewaxis[1], vright);
-	VectorCopy(tr.refdef.viewaxis[2], vup);
+	//AngleVectors (backEnd.refdef.viewangles, vfwd, vright, vup);
+	VectorCopy(backEnd.refdef.viewaxis[0], vfwd);
+	VectorCopy(backEnd.refdef.viewaxis[1], vright);
+	VectorCopy(backEnd.refdef.viewaxis[2], vup);
 
-	VectorSubtract (worldCoord, tr.refdef.vieworg, local);
+	VectorSubtract (worldCoord, backEnd.refdef.vieworg, local);
 
 	transformed[0] = DotProduct(local,vright);
 	transformed[1] = DotProduct(local,vup);
@@ -598,8 +613,8 @@ static inline bool R_WorldCoordToScreenCoordFloat(vec3_t worldCoord, float *x, f
 		return false;
 	}
 
-	xzi = xcenter / transformed[2] * (90.0/tr.refdef.fov_x);
-	yzi = ycenter / transformed[2] * (90.0/tr.refdef.fov_y);
+	xzi = xcenter / transformed[2] * (90.0/backEnd.refdef.fov_x);
+	yzi = ycenter / transformed[2] * (90.0/backEnd.refdef.fov_y);
 
 	*x = xcenter + xzi * transformed[0];
 	*y = ycenter - yzi * transformed[1];
@@ -678,7 +693,6 @@ static inline bool R_AverageTessXYZ(vec3_t dest)
 
 bool forceFullbright = false, forceFullbrightWhiteShader = false;
 vec3_t forceFullbrightColor = { 0, 0, 0 };
-extern std::vector<trRefEntity_t *> forceWhiteEnts;
 
 static void DoEndSurface(const char *name, bool canFullbright) {
 	if (!VALIDSTRING(name)) {
@@ -722,7 +736,7 @@ static void DoEndSurface(const char *name, bool canFullbright) {
 
 		float r, g, b;
 		int usingWhiteTextureInt;
-		if (weaponCvar && VALIDSTRING(weaponCvar->string) && canFullbright && sscanf(weaponCvar->string, "%f %f %f %d", &r, &g, &b, &usingWhiteTextureInt) == 4) {
+		if (weaponCvar && canFullbright && sscanf(R_DrawnCvarString(weaponCvar), "%f %f %f %d", &r, &g, &b, &usingWhiteTextureInt) == 4) {
 			float ambientLight[3], directedLight[3], lightDir[3];
 			VectorCopy(backEnd.currentEntity->ambientLight, ambientLight);
 			VectorCopy(backEnd.currentEntity->directedLight, directedLight);
@@ -759,6 +773,47 @@ static void DoEndSurface(const char *name, bool canFullbright) {
 	else {
 		RB_EndSurface();
 	}
+}
+
+static bool RB_IsSprite( const refEntity_t *e ) {
+	// these are drawn in world space and only add vertexes to tess
+	switch ( e->reType ) {
+	case RT_SPRITE:
+	case RT_ORIENTED_QUAD:
+	case RT_ELECTRICITY:
+	case RT_LINE:
+	case RT_ORIENTEDLINE:
+	case RT_CYLINDER:
+	case RT_SABER_GLOW:
+		return true;
+	default:
+		return false;
+	}
+}
+
+// can this entity's sprite go into the batch that the previous entity's sprite is in?
+static bool RB_CanMergeSprites( const shader_t *shader, int fogNum, int prevEntityNum, int entityNum ) {
+	const int never = RF_VOLUMETRIC | RF_FORCE_ENT_ALPHA | RF_RGB_TINT | RF_DISTORTION | RF_DISINTEGRATE1 | RF_DISINTEGRATE2
+		| RF_SETANIMINDEX | RF_ALPHA_DEPTH | RF_FORCEPOST;
+	const int same = RF_NODEPTH | RF_DEPTHHACK | RF_ISCORPSE;
+
+	if ( prevEntityNum < 0 || prevEntityNum == REFENTITYNUM_WORLD || entityNum == REFENTITYNUM_WORLD ) {
+		return false;
+	}
+	if ( shader->remappedShader ) {
+		shader = shader->remappedShader;
+	}
+	if ( shader->spriteMerge == SPRITEMERGE_NEVER || ( fogNum && shader->fogPass ) ) {
+		return false;
+	}
+
+	const refEntity_t *a = &backEnd.refdef.entities[prevEntityNum].e;
+	const refEntity_t *b = &backEnd.refdef.entities[entityNum].e;
+
+	return RB_IsSprite( a ) && RB_IsSprite( b )
+		&& !( ( a->renderfx | b->renderfx ) & never )
+		&& !( ( a->renderfx ^ b->renderfx ) & same )
+		&& ( shader->spriteMerge == SPRITEMERGE_ALWAYS || a->shaderTime == b->shaderTime );
 }
 
 void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
@@ -922,6 +977,16 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 			continue;
 		}
 		*/
+
+		if ( shader == oldShader && fogNum == oldFogNum && dlighted == oldDlighted && entityNum != oldEntityNum
+			&& RB_CanMergeSprites( shader, fogNum, oldEntityNum, entityNum ) )
+		{
+			// the matrix, depth range and shader time are already right
+			backEnd.currentEntity = &backEnd.refdef.entities[entityNum];
+			oldEntityNum = entityNum;
+			rb_surfaceTable[ *drawSurf->surface ]( drawSurf->surface );
+			continue;
+		}
 
 		if (shader != oldShader || fogNum != oldFogNum || dlighted != oldDlighted
 			|| ( entityNum != oldEntityNum && !shader->entityMergable ) )
@@ -1176,9 +1241,6 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 				int x, y;
 				int rad;
 				bool r;
-				//We are going to just bind this, and then the CopyTexImage is going to
-				//stomp over this texture num in texture memory.
-				GL_Bind( tr.screenImage );
 
 #if 0 //yeah.. this kinda worked but it was stupid
 				if (pRender->eValid)
@@ -1227,7 +1289,7 @@ void RB_RenderDrawSurfList( drawSurf_t *drawSurfs, int numDrawSurfs ) {
 					}
 
 					//now copy a portion of the screen to this texture
-					qglCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16, cX, cY, rad, rad, 0);
+					RB_CopyToScreenImage( cX, cY, rad, rad );
 
 					lastPostEnt = pRender->entNum;
 				}
@@ -1381,6 +1443,7 @@ void RE_StretchRaw (int x, int y, int w, int h, int cols, int rows, const byte *
 }
 
 void RE_UploadCinematic (int cols, int rows, const byte *data, int client, qboolean dirty) {
+	SMP_Sync();
 
 	GL_Bind( tr.scratchImage[client] );
 
@@ -1931,11 +1994,10 @@ static void RB_GammaCorrectRender()
 	qglEnable(GL_TEXTURE_RECTANGLE_ARB);
 	GL_SelectTexture(0);
 	qglBindTexture(GL_TEXTURE_RECTANGLE_ARB, tr.sceneImage);
-	qglCopyTexImage2D(GL_TEXTURE_RECTANGLE_ARB, 0, GL_RGBA, 0, 0, glConfig.vidWidth, glConfig.vidHeight, 0);
+	qglCopyTexSubImage2D(GL_TEXTURE_RECTANGLE_ARB, 0, 0, 0, 0, 0, glConfig.vidWidth, glConfig.vidHeight);
 
-	qglEnable(GL_TEXTURE_3D);
 	GL_SelectTexture(1);
-	qglBindTexture(GL_TEXTURE_3D, tr.gammaCorrectLUTImage);
+	qglBindTexture(GL_TEXTURE_2D, tr.gammaCorrectLUTImage);
 
 	qglBindProgramARB(GL_VERTEX_PROGRAM_ARB, tr.gammaCorrectVtxShader);
 	qglBindProgramARB(GL_FRAGMENT_PROGRAM_ARB, tr.gammaCorrectPxShader);
@@ -1960,7 +2022,6 @@ static void RB_GammaCorrectRender()
 	qglDisable(GL_VERTEX_PROGRAM_ARB);
 	qglDisable(GL_FRAGMENT_PROGRAM_ARB);
 
-	qglDisable(GL_TEXTURE_3D);
 	GL_SelectTexture(0);
 
 	qglPopAttrib();
@@ -2039,7 +2100,7 @@ void RE_HoldFrame( int slot, qboolean hold )
 	held->valid = qfalse;
 	if ( held->texnum && tr.registered ) {
 		// keeps the name, gives the memory back
-		R_IssuePendingRenderCommands();
+		SMP_Sync();	// not the pending commands: they can raise an error, and this runs while one is handled
 		GL_SelectTexture( 0 );
 		qglBindTexture( GL_TEXTURE_2D, held->texnum );
 		glState.currenttextures[0] = held->texnum;
@@ -2053,6 +2114,8 @@ qboolean RE_DrawHeldFrame( int slot, float alpha )
 
 	if ( !tr.registered || !held->valid || held->width != glConfig.vidWidth || held->height != glConfig.vidHeight )
 		return qfalse;
+
+	SMP_Sync();
 
 	// frames queued behind texture uploads would all be shown at once
 	qglFinish();
@@ -2084,6 +2147,11 @@ qboolean RE_DrawHeldFrame( int slot, float alpha )
 
 void RB_Present( void )
 {
+	if ( SMP_OnThread() )
+	{
+		ri->WIN_GL_Swap();
+		return;
+	}
 	if ( !window.blackBars )
 	{
 		ri->WIN_Present( &window );
@@ -2129,7 +2197,7 @@ void RB_Present( void )
 	GL_Cull( CT_TWO_SIDED );
 	GL_TexEnv( GL_MODULATE );
 	qglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
-	qglDisable( GL_FOG );
+	GL_Fog( qfalse );
 	qglMatrixMode( GL_PROJECTION );
 	qglLoadIdentity();
 	qglOrtho( 0, 1, 0, 1, 0, 1 );
@@ -2168,7 +2236,8 @@ const void	*RB_SwapBuffers( const void *data ) {
 		RB_EndSurface();
 	}
 
-	if ( glConfigExt.doGammaCorrectionWithShaders )
+	// at gamma 1 without overbright the colors are right as they are (the table would be off by up to 2 of 255)
+	if ( glConfigExt.doGammaCorrectionWithShaders && ( r_gamma->value != 1.0f || tr.overbrightBits ) )
 	{
 		RB_GammaCorrectRender();
 	}
@@ -2182,7 +2251,7 @@ const void	*RB_SwapBuffers( const void *data ) {
 
 	// we measure overdraw by reading back the stencil buffer and
 	// counting up the number of increments that have happened
-	if ( r_measureOverdraw->integer ) {
+	if ( r_measureOverdraw->integer && !SMP_OnThread() ) {
 		int i;
 		long sum = 0;
 		unsigned char *stencilReadback;
@@ -2205,6 +2274,7 @@ const void	*RB_SwapBuffers( const void *data ) {
     GLimp_LogComment( "***************** RB_SwapBuffers *****************\n\n\n" );
 
     RB_Present();
+	glState.finishCalled = qfalse;
 
 	backEnd.projection2D = qfalse;
 
@@ -2241,7 +2311,10 @@ extern const void *R_DrawWireframeAutomap(const void *data); //tr_world.cpp
 void RB_ExecuteRenderCommands( const void *data ) {
 	int		t1, t2;
 
-	t1 = ri->Milliseconds()*ri->Cvar_VariableValue( "timescale" );
+	// cvars are looked up on the main thread only
+	const float timescale = SMP_OnThread() ? 1.0f : ri->Cvar_VariableValue( "timescale" );
+
+	t1 = ri->Milliseconds()*timescale;
 
 	while ( 1 ) {
 		data = PADP(data, sizeof(void *));
@@ -2280,7 +2353,7 @@ void RB_ExecuteRenderCommands( const void *data ) {
 		case RC_END_OF_LIST:
 		default:
 			// stop rendering
-			t2 = ri->Milliseconds()*ri->Cvar_VariableValue( "timescale" );
+			t2 = ri->Milliseconds()*timescale;
 			backEnd.pc.msec = t2 - t1;
 			return;
 		}

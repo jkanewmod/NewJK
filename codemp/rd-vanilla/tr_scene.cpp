@@ -56,6 +56,8 @@ R_InitNextFrame
 void R_InitNextFrame( void ) {
 	backEndData->commands.used = 0;
 
+	R_ResetGhoul2RenderableSurfaces();
+
 	r_firstSceneDrawSurf = 0;
 
 	r_numdlights = 0;
@@ -363,6 +365,7 @@ void RE_AddDynamicLightToScene( const vec3_t org, float intensity, float r, floa
 	dl->color[1] = g;
 	dl->color[2] = b;
 	dl->additive = additive;
+	dl->onWalls = !r_potato->integer;
 }
 
 /*
@@ -371,10 +374,15 @@ RE_AddLightToScene
 
 =====================
 */
-// noShadowFromEntity is accepted for signature parity and ignored: this backend has no
+// noShadowFromEntity only matters for its LIGHT_LOWEND_WALLS bit: this backend has no
 // shadow pass to exempt an entity from
 void RE_AddLightToScene( const vec3_t org, float intensity, float r, float g, float b, int noShadowFromEntity ) {
+	const int num = r_numdlights;
+
 	RE_AddDynamicLightToScene( org, intensity, r, g, b, qfalse );
+	if ( r_numdlights > num && ( noShadowFromEntity & LIGHT_LOWEND_WALLS ) ) {
+		backEndData->dlights[num].onWalls = true;
+	}
 }
 
 /*

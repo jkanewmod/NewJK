@@ -343,6 +343,7 @@ static void RE_AddDynamicLightToScene( const vec3_t org, float intensity, float 
 	dl->color[2] = b;
 	dl->additive = additive;
 	dl->linear = qfalse;
+	dl->onWalls = r_potato->integer ? qfalse : qtrue;
 }
 
 /*
@@ -391,6 +392,7 @@ void RE_AddLinearLightToScene( const vec3_t start, const vec3_t end, float inten
 	dl->color[2] = b;
 	dl->additive = 0;
 	dl->linear = qtrue;
+	dl->onWalls = r_potato->integer ? qfalse : qtrue;
 }
 
 /*
@@ -399,9 +401,14 @@ RE_AddLightToScene
 
 =====================
 */
-// newjk: noShadowFromEntity accepted for signature parity; only rd-rend2 acts on it
+// newjk: noShadowFromEntity only matters for its LIGHT_LOWEND_WALLS bit here; the rest is rd-rend2's
 void RE_AddLightToScene( const vec3_t org, float intensity, float r, float g, float b, int noShadowFromEntity ) {
+	const int num = r_numdlights;
+
 	RE_AddDynamicLightToScene( org, intensity, r, g, b, qfalse );
+	if ( r_numdlights > num && ( noShadowFromEntity & LIGHT_LOWEND_WALLS ) ) {
+		backEndData->dlights[num].onWalls = qtrue;
+	}
 }
 
 /*

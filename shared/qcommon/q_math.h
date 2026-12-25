@@ -243,15 +243,37 @@ extern vec3_t vec3_origin;
 #define VectorClearM(dst) \
 	memset((dst), 0, sizeof((dst)[0]) * 3)
 
-void VectorAdd( const vec3_t vec1, const vec3_t vec2, vec3_t vecOut );
-void VectorSubtract( const vec3_t vec1, const vec3_t vec2, vec3_t vecOut );
-void VectorScale( const vec3_t vecIn, float scale, vec3_t vecOut );
-void VectorMA( const vec3_t vec1, float scale, const vec3_t vec2, vec3_t vecOut );
+static inline void VectorAdd( const vec3_t vec1, const vec3_t vec2, vec3_t vecOut ) {
+	vecOut[0] = vec1[0]+vec2[0];
+	vecOut[1] = vec1[1]+vec2[1];
+	vecOut[2] = vec1[2]+vec2[2];
+}
+static inline void VectorSubtract( const vec3_t vec1, const vec3_t vec2, vec3_t vecOut ) {
+	vecOut[0] = vec1[0]-vec2[0];
+	vecOut[1] = vec1[1]-vec2[1];
+	vecOut[2] = vec1[2]-vec2[2];
+}
+static inline void VectorScale( const vec3_t vecIn, float scale, vec3_t vecOut ) {
+	vecOut[0] = vecIn[0]*scale;
+	vecOut[1] = vecIn[1]*scale;
+	vecOut[2] = vecIn[2]*scale;
+}
+static inline void VectorMA( const vec3_t vec1, float scale, const vec3_t vec2, vec3_t vecOut ) {
+	vecOut[0] = vec1[0] + scale*vec2[0];
+	vecOut[1] = vec1[1] + scale*vec2[1];
+	vecOut[2] = vec1[2] + scale*vec2[2];
+}
 void VectorSet( vec3_t vec, float x, float y, float z );
 void VectorClear( vec3_t vec );
-void VectorCopy( const vec3_t vecIn, vec3_t vecOut );
+static inline void VectorCopy( const vec3_t vecIn, vec3_t vecOut ) {
+	vecOut[0] = vecIn[0];
+	vecOut[1] = vecIn[1];
+	vecOut[2] = vecIn[2];
+}
 float VectorLength( const vec3_t vec );
-float VectorLengthSquared( const vec3_t vec );
+static inline float VectorLengthSquared( const vec3_t vec ) {
+	return (vec[0]*vec[0] + vec[1]*vec[1] + vec[2]*vec[2]);
+}
 void VectorNormalizeFast( vec3_t vec );
 float VectorNormalize( vec3_t vec );
 float VectorNormalize2( const vec3_t vec, vec3_t vecOut );
@@ -259,8 +281,14 @@ void VectorAdvance( const vec3_t veca, const float scale, const vec3_t vecb, vec
 void VectorInc( vec3_t vec );
 void VectorDec( vec3_t vec );
 void VectorInverse( vec3_t vec );
-void CrossProduct( const vec3_t vec1, const vec3_t vec2, vec3_t vecOut );
-float DotProduct( const vec3_t vec1, const vec3_t vec2 );
+static inline void CrossProduct( const vec3_t vec1, const vec3_t vec2, vec3_t vecOut ) {
+	vecOut[0] = vec1[1]*vec2[2] - vec1[2]*vec2[1];
+	vecOut[1] = vec1[2]*vec2[0] - vec1[0]*vec2[2];
+	vecOut[2] = vec1[0]*vec2[1] - vec1[1]*vec2[0];
+}
+static inline float DotProduct( const vec3_t vec1, const vec3_t vec2 ) {
+	return vec1[0]*vec2[0] + vec1[1]*vec2[1] + vec1[2]*vec2[2];
+}
 qboolean VectorCompare( const vec3_t vec1, const vec3_t vec2 );
 qboolean VectorCompare2( const vec3_t v1, const vec3_t v2 );
 

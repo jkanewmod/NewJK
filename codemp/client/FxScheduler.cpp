@@ -551,7 +551,7 @@ int CFxScheduler::ParseEffect( const char *file, CGPGroup *base )
 				prim->ParseLife("1");
 			}
 
-			if (Cvar_VariableIntegerValue("cl_fpsSaver") & 1) {
+			if (r_potato->integer) {
 				switch (prim->mType) {
 				case Particle:
 				case Line:

@@ -4048,6 +4048,16 @@ static void ComputeStageIteratorFunc( void )
 	}
 }
 
+// a layer that only adds shine to a skin or saber hilt; r_potato leaves those out
+static bool R_IsShine( const shaderStage_t *pStage ) {
+	if ( Q_stricmpn( shader.name, "models/players/", 15 ) && ( Q_stricmpn( shader.name, "models/weapons2/", 16 ) || !Q_stristr( shader.name, "saber" ) ) ) {
+		return false;
+	}
+	return ( pStage->bundle[0].tcGen == TCGEN_ENVIRONMENT_MAPPED || pStage->bundle[0].alphaGen == AGEN_LIGHTING_SPECULAR ) && !pStage->glow
+		&& pStage->bundle[0].rgbGen != CGEN_ENTITY && pStage->bundle[0].rgbGen != CGEN_LIGHTING_DIFFUSE_ENTITY
+		&& ( pStage->stateBits & GLS_DSTBLEND_BITS ) == GLS_DSTBLEND_ONE;
+}
+
 /*
 =========================
 FinishShader
@@ -4172,8 +4182,11 @@ shader_t *FinishShader( void )
 
 		//
 		// ditch this stage if it's detail and detail textures are disabled
+		// (r_potato keeps them on models, which use them for team colors)
 		//
-		if (pStage->isDetail && !r_detailTextures->integer)
+		if ((pStage->isDetail && (!r_detailTextures->integer
+			|| (r_potato->integer && shader.lightmapIndex[0] >= 0)))
+			|| (stage && r_potato->integer && R_IsShine(pStage)))
 		{
 			int index;
 

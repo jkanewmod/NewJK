@@ -23,6 +23,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 
 // tr_map.c
 #include "tr_local.h"
+#include "tr_smp.h"
 
 /*
 
@@ -166,6 +167,138 @@ R_LoadLightmaps
 ===============
 */
 #define	LIGHTMAP_SIZE	128
+#define	SHEET_PAD		2		// copies of the tile's edge around it, so filtering never sees a neighbor
+#define	SHEET_STRIDE	( LIGHTMAP_SIZE + SHEET_PAD * 2 )
+
+// surfaces that differ only by lightmap can be drawn together once their lightmaps share an image
+static struct {
+	int			numTiles;		// 0 when lightmaps are not joined
+	int			tilesPerSheet;
+	struct {
+		int		width, height, columns;
+	} sheets[MAX_LIGHTMAP_SHEETS];
+	const byte	*data;			// only valid while the map loads
+	char		mapName[MAX_QPATH];
+} s_sheets;
+
+static void R_CreateLightmapTile( int num ) {
+	byte	image[LIGHTMAP_SIZE*LIGHTMAP_SIZE*4];
+	byte	in[4] = { 0, 0, 0, 255 };
+	const byte	*data = s_sheets.data + num * LIGHTMAP_SIZE * LIGHTMAP_SIZE * 3;
+
+	for ( int i = 0 ; i < LIGHTMAP_SIZE * LIGHTMAP_SIZE ; i++ ) {
+		memcpy( in, &data[i*3], 3 );
+		R_ColorShiftLightingBytes( in, &image[i*4] );
+		image[i*4+3] = 255;
+	}
+	tr.lightmaps[num] = R_CreateImage( va( "*%s/lightmap%d", s_sheets.mapName, num ), image,
+		LIGHTMAP_SIZE, LIGHTMAP_SIZE, GL_RGBA, qfalse, qfalse, qfalse, GL_CLAMP );
+}
+
+static qboolean R_CreateLightmapSheets( const byte *data, int numTiles, const char *mapName ) {
+	static const int	sizes[][2] = { { 512, 512 }, { 1024, 512 }, { 1024, 1024 }, { 2048, 1024 }, { 2048, 2048 } };
+	int					size = 0;
+
+	memset( &s_sheets, 0, sizeof( s_sheets ) );
+	if ( numTiles < 2 || numTiles > MAX_LIGHTMAPS || r_lightmap->integer == 2 || r_ext_compressed_lightmaps->integer || !glConfig.clampToEdgeAvailable ) {
+		return qfalse;
+	}
+	while ( size < (int)ARRAY_LEN( sizes ) - 1 && ( sizes[size][0] / SHEET_STRIDE ) * ( sizes[size][1] / SHEET_STRIDE ) < numTiles ) {
+		size++;
+	}
+	while ( size > 0 && Q_max( sizes[size][0], sizes[size][1] ) > glConfig.maxTextureSize ) {
+		size--;
+	}
+
+	const int tilesPerSheet = ( sizes[size][0] / SHEET_STRIDE ) * ( sizes[size][1] / SHEET_STRIDE );
+	const int numSheets = ( numTiles + tilesPerSheet - 1 ) / tilesPerSheet;
+
+	if ( numSheets > MAX_LIGHTMAP_SHEETS || glConfig.maxTextureSize < sizes[size][0] ) {
+		return qfalse;
+	}
+
+	byte *sheet = (byte *)Z_Malloc( sizes[size][0] * sizes[size][1] * 4, TAG_TEMP_WORKSPACE, qfalse );
+
+	for ( int s = 0 ; s < numSheets ; s++ ) {
+		// the last one may need less
+		int fit = 0;
+		while ( fit < size && ( sizes[fit][0] / SHEET_STRIDE ) * ( sizes[fit][1] / SHEET_STRIDE ) < numTiles - s * tilesPerSheet ) {
+			fit++;
+		}
+		const int width = sizes[fit][0], height = sizes[fit][1];
+		const int columns = width / SHEET_STRIDE;
+
+		s_sheets.sheets[s] = { width, height, columns };
+		memset( sheet, 255, width * height * 4 );
+		for ( int t = 0 ; t < tilesPerSheet && s * tilesPerSheet + t < numTiles ; t++ ) {
+			const byte *tile = data + ( s * tilesPerSheet + t ) * LIGHTMAP_SIZE * LIGHTMAP_SIZE * 3;
+
+			for ( int y = 0 ; y < SHEET_STRIDE ; y++ ) {
+				const int	row = Com_Clampi( 0, LIGHTMAP_SIZE - 1, y - SHEET_PAD );
+				byte		*out = sheet + ( ( ( t / columns ) * SHEET_STRIDE + y ) * width + ( t % columns ) * SHEET_STRIDE ) * 4;
+
+				for ( int x = 0 ; x < SHEET_STRIDE ; x++, out += 4 ) {
+					byte in[4] = { 0, 0, 0, 255 };
+
+					memcpy( in, tile + ( row * LIGHTMAP_SIZE + Com_Clampi( 0, LIGHTMAP_SIZE - 1, x - SHEET_PAD ) ) * 3, 3 );
+					R_ColorShiftLightingBytes( in, out );
+					out[3] = 255;
+				}
+			}
+		}
+		tr.lightmaps[MAX_LIGHTMAPS + s] = R_CreateImage( va( "*%s/lightmap%c", mapName, 'A' + s ), sheet,
+			width, height, GL_RGBA, qfalse, qfalse, qfalse, GL_CLAMP );
+	}
+	Z_Free( sheet );
+
+	s_sheets.numTiles = numTiles;
+	s_sheets.tilesPerSheet = tilesPerSheet;
+	s_sheets.data = data;
+	Q_strncpyz( s_sheets.mapName, mapName, sizeof( s_sheets.mapName ) );
+	return qtrue;
+}
+
+static void R_SheetCoords( const int *lightmapNum, int map, float *st ) {
+	if ( lightmapNum[map] < 0 ) {
+		return;
+	}
+
+	const int	t = lightmapNum[map] % s_sheets.tilesPerSheet;
+	const auto	&sheet = s_sheets.sheets[lightmapNum[map] / s_sheets.tilesPerSheet];
+
+	st[0] = ( ( t % sheet.columns ) * SHEET_STRIDE + SHEET_PAD + st[0] * LIGHTMAP_SIZE ) / sheet.width;
+	st[1] = ( ( t / sheet.columns ) * SHEET_STRIDE + SHEET_PAD + st[1] * LIGHTMAP_SIZE ) / sheet.height;
+}
+
+// solid shaders that use the lightmap, and only the lightmap, at its plain coordinates, and any shader without one
+static qboolean R_ShaderCanUseSheet( const shader_t *shader ) {
+	if ( shader->defaultShader || shader->sky || ( shader->sort > SS_OPAQUE && shader->lightmapIndex[0] >= 0 ) ) {
+		return qfalse;
+	}
+	for ( int i = 0 ; i < shader->numDeforms ; i++ ) {
+		const deform_t deform = shader->deforms[i]->deformation;
+
+		if ( deform == DEFORM_AUTOSPRITE || ( deform >= DEFORM_TEXT0 && deform <= DEFORM_TEXT7 ) ) {
+			return qfalse;	// these set their own coordinates
+		}
+	}
+	for ( int i = 0 ; i < shader->numUnfoggedPasses ; i++ ) {
+		for ( int b = 0 ; b < NUM_TEXTURE_BUNDLES ; b++ ) {
+			const textureBundle_t	*bundle = &shader->stages[i].bundle[b];
+			const qboolean			lightmapCoords = (qboolean)( bundle->tcGen >= TCGEN_LIGHTMAP && bundle->tcGen <= TCGEN_LIGHTMAP3 );
+
+			if ( !bundle->image ) {
+				continue;
+			}
+			if ( lightmapCoords != (qboolean)!!bundle->isLightmap || ( lightmapCoords && bundle->numTexMods ) ) {
+				return qfalse;
+			}
+		}
+	}
+
+	return qtrue;
+}
+
 static	void R_LoadLightmaps( lump_t *l, const char *psMapName, world_t &worldData ) {
 	byte		*buf, *buf_p;
 	int			len;
@@ -178,6 +311,7 @@ static	void R_LoadLightmaps( lump_t *l, const char *psMapName, world_t &worldDat
 	{
 		tr.numLightmaps = 0;
 	}
+	s_sheets.numTiles = 0;
 
     len = l->filelen;
 	if ( !len ) {
@@ -203,6 +337,11 @@ static	void R_LoadLightmaps( lump_t *l, const char *psMapName, world_t &worldDat
 
 	char sMapName[MAX_QPATH];
 	COM_StripExtension(psMapName, sMapName, sizeof(sMapName));
+
+	if ( &worldData == &s_worldData && R_CreateLightmapSheets( buf, len / (LIGHTMAP_SIZE * LIGHTMAP_SIZE * 3), sMapName ) ) {
+		memset( tr.lightmaps, 0, sizeof( tr.lightmaps[0] ) * MAX_LIGHTMAPS );	// created when a shader needs one
+		return;
+	}
 
 	for ( i = 0 ; i < tr.numLightmaps ; i++ ) {
 		// expand the 24 bit on-disk to 32 bit
@@ -308,7 +447,7 @@ static	void R_LoadVisibility( lump_t *l, world_t &worldData ) {
 ShaderForShaderNum
 ===============
 */
-static shader_t *ShaderForShaderNum( int shaderNum, const int *lightmapNum, const byte *lightmapStyles, const byte *vertexStyles, world_t &worldData )
+static shader_t *ShaderForShaderNum( int shaderNum, const int *lightmapNum, const byte *lightmapStyles, const byte *vertexStyles, world_t &worldData, qboolean *onSheet = NULL )
 {
 	shader_t	*shader;
 	dshader_t	*dsh;
@@ -331,6 +470,28 @@ static shader_t *ShaderForShaderNum( int shaderNum, const int *lightmapNum, cons
 	{
 		lightmapNum = lightmapsVertex;
 		styles = vertexStyles;
+	}
+
+	if ( s_sheets.numTiles && lightmapNum[0] >= 0 && lightmapNum[0] < s_sheets.numTiles ) {
+		int			sheetNum[MAXLIGHTMAPS];
+		qboolean	valid = (qboolean)( onSheet != NULL );
+
+		for ( int i = 0 ; i < MAXLIGHTMAPS ; i++ ) {
+			valid = (qboolean)( valid && lightmapNum[i] < s_sheets.numTiles );
+			sheetNum[i] = lightmapNum[i] < 0 ? lightmapNum[i] : MAX_LIGHTMAPS + lightmapNum[i] / s_sheets.tilesPerSheet;
+		}
+		if ( valid ) {
+			shader = R_FindShader( dsh->shader, sheetNum, styles, qtrue );
+			if ( R_ShaderCanUseSheet( shader ) ) {
+				*onSheet = qtrue;
+				return shader;
+			}
+		}
+		for ( int i = 0 ; i < MAXLIGHTMAPS ; i++ ) {
+			if ( lightmapNum[i] >= 0 && lightmapNum[i] < s_sheets.numTiles && !tr.lightmaps[lightmapNum[i]] ) {
+				R_CreateLightmapTile( lightmapNum[i] );
+			}
+		}
 	}
 
 	shader = R_FindShader( dsh->shader, lightmapNum, styles, qtrue );
@@ -368,7 +529,8 @@ static void ParseFace( dsurface_t *ds, mapVert_t *verts, msurface_t *surf, int *
 	}
 
 	// get shader value
-	surf->shader = ShaderForShaderNum( ds->shaderNum, lightmapNum, ds->lightmapStyles, ds->vertexStyles, worldData );
+	qboolean onSheet = qfalse;
+	surf->shader = ShaderForShaderNum( ds->shaderNum, lightmapNum, ds->lightmapStyles, ds->vertexStyles, worldData, &onSheet );
 	if ( r_singleShader->integer && !surf->shader->sky ) {
 		surf->shader = tr.defaultShader;
 	}
@@ -393,17 +555,22 @@ static void ParseFace( dsurface_t *ds, mapVert_t *verts, msurface_t *surf, int *
 	cv->numIndices = numIndexes;
 	cv->ofsIndices = ofsIndexes;
 
+	ClearBounds( cv->bounds[0], cv->bounds[1] );
 	verts += LittleLong( ds->firstVert );
 	for ( i = 0 ; i < numPoints ; i++ ) {
 		for ( j = 0 ; j < 3 ; j++ ) {
 			cv->points[i][j] = LittleFloat( verts[i].xyz[j] );
 		}
+		AddPointToBounds( cv->points[i], cv->bounds[0], cv->bounds[1] );
 		for ( j = 0 ; j < 2 ; j++ ) {
 			cv->points[i][3+j] = LittleFloat( verts[i].st[j] );
 			for(k=0;k<MAXLIGHTMAPS;k++)
 			{
 				cv->points[i][VERTEX_LM+j+(k*2)] = LittleFloat( verts[i].lightmap[k][j] );
 			}
+		}
+		for ( k = 0 ; onSheet && k < MAXLIGHTMAPS ; k++ ) {
+			R_SheetCoords( lightmapNum, k, &cv->points[i][VERTEX_LM+(k*2)] );
 		}
 		for(k=0;k<MAXLIGHTMAPS;k++)
 		{
@@ -456,7 +623,8 @@ static void ParseMesh ( dsurface_t *ds, mapVert_t *verts, msurface_t *surf, worl
 	}
 
 	// get shader value
-	surf->shader = ShaderForShaderNum( ds->shaderNum, lightmapNum, ds->lightmapStyles, ds->vertexStyles, worldData );
+	qboolean onSheet = qfalse;
+	surf->shader = ShaderForShaderNum( ds->shaderNum, lightmapNum, ds->lightmapStyles, ds->vertexStyles, worldData, &onSheet );
 	if ( r_singleShader->integer && !surf->shader->sky ) {
 		surf->shader = tr.defaultShader;
 	}
@@ -484,6 +652,9 @@ static void ParseMesh ( dsurface_t *ds, mapVert_t *verts, msurface_t *surf, worl
 			{
 				points[i].lightmap[k][j] = LittleFloat( verts[i].lightmap[k][j] );
 			}
+		}
+		for ( k = 0 ; onSheet && k < MAXLIGHTMAPS ; k++ ) {
+			R_SheetCoords( lightmapNum, k, points[i].lightmap[k] );
 		}
 		for(k=0;k<MAXLIGHTMAPS;k++)
 		{
@@ -2126,6 +2297,7 @@ void RE_LoadWorldMap_Actual( const char *name, world_t &worldData, int index )
 //
 void RE_LoadWorldMap( const char *name )
 {
+	SMP_Sync();
 	ri->CM_SetUsingCache( qtrue );
 	R_PredecodeNotePause( qtrue );
 	RE_LoadWorldMap_Actual( name, s_worldData, 0 );

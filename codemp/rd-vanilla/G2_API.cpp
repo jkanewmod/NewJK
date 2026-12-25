@@ -2916,8 +2916,10 @@ qboolean G2_SetupModelPointers(CGhoul2Info *ghlInfo) // returns true if the mode
 	{
 		G2ERROR(ghlInfo->mFileName[0],"empty ghlInfo->mFileName");
 
-		// RJ - experimental optimization!
-		if (!ghlInfo->mModel || 1)
+		// the handle stays good until the models are reloaded, then its slot holds another model or none
+		const model_t *known = ghlInfo->mModel > 0 ? R_GetModelByHandle(ghlInfo->mModel) : NULL;
+		if (!known || known != ghlInfo->currentModel || known->type != MOD_MDXM ||
+			( strcmp(known->name, ghlInfo->mFileName) && Q_stricmp(known->name, ghlInfo->mFileName) ))
 		{
 			if (ri->Cvar_VariableIntegerValue( "dedicated" ) ||
 				(G2_ShouldRegisterServer())) //supreme hackery!

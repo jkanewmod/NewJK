@@ -2182,7 +2182,7 @@ static bool RB_TestZFlare( vec3_t point) {
 #endif
 
 void RB_SurfaceFlare( srfFlare_t *surf ) {
-	if (r_flares->integer) {
+	if (r_flares->integer && !r_potato->integer) {
 #ifdef USE_VBO
 		VBO_Flush();
 		tess.surfType = SF_FLARE;

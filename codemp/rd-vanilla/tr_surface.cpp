@@ -23,6 +23,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 
 // tr_surf.c
 #include "tr_local.h"
+#include "tr_smp.h"
 
 /*
 
@@ -291,7 +292,7 @@ inline static uint32_t ComputeFinalVertexColor( const byte *colors ) {
 	r = g = b = 0;
 	for( k=0; k<MAXLIGHTMAPS; k++ ) {
 		if ( tess.shader->styles[k] < LS_UNUSED ) {
-			byte *styleColor = styleColors[tess.shader->styles[k]];
+			byte *styleColor = backStyleColors[tess.shader->styles[k]];
 
 			r += (uint32_t)(*colors++) * (uint32_t)(*styleColor++);
 			g += (uint32_t)(*colors++) * (uint32_t)(*styleColor++);
@@ -320,7 +321,7 @@ void RB_SurfaceTriangles( srfTriangles_t *srf ) {
 	byte		*color;
 	int			dlightBits;
 
-	dlightBits = srf->dlightBits;
+	dlightBits = srf->dlightBits[smpBackFrame];
 	tess.dlightBits |= dlightBits;
 
 	RB_CHECKOVERFLOW( srf->numVerts, srf->numIndexes );
@@ -623,6 +624,8 @@ static void DoLine_Oriented( const vec3_t start, const vec3_t end, const vec3_t 
 {
 	float		spanWidth2;
 	int			vbase;
+
+	RB_CHECKOVERFLOW( 4, 6 );
 
 	vbase = tess.numVertexes;
 
@@ -1054,7 +1057,7 @@ static void RB_SurfaceElectricity()
 	// see if we should grow from start to end
 	if ( e->renderfx & RF_GROW )
 	{
-		perc = 1.0f - ( e->axis[0][2]/*endTime*/ - tr.refdef.time ) / e->axis[0][1]/*duration*/;
+		perc = 1.0f - ( e->axis[0][2]/*endTime*/ - backEnd.refdef.time ) / e->axis[0][1]/*duration*/;
 
 		if ( perc > 1.0f )
 		{
@@ -1305,7 +1308,7 @@ void RB_SurfaceFace( srfSurfaceFace_t *surf ) {
 
 	RB_CHECKOVERFLOW( surf->numPoints, surf->numIndices );
 
-	dlightBits = surf->dlightBits;
+	dlightBits = surf->dlightBits[smpBackFrame];
 	tess.dlightBits |= dlightBits;
 
 	indices = ( unsigned * ) ( ( ( char  * ) surf ) + surf->ofsIndices );
@@ -1413,7 +1416,7 @@ void RB_SurfaceGrid( srfGridMesh_t *cv ) {
 	int		dlightBits;
 	int		*vDlightBits;
 
-	dlightBits = cv->dlightBits;
+	dlightBits = cv->dlightBits[smpBackFrame];
 	tess.dlightBits |= dlightBits;
 
 	// determine the allowable discrepance
@@ -1697,7 +1700,7 @@ static bool RB_TestZFlare( vec3_t point) {
 	}
 	// doing a readpixels is as good as doing a glFinish(), so
 	// don't bother with another sync
-	glState.finishCalled = qfalse;
+	glState.finishCalled = qtrue;
 	qglReadPixels( backEnd.viewParms.viewportX + window[0],backEnd.viewParms.viewportY + window[1], 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, &depth );
 
 	screenZ = backEnd.viewParms.projectionMatrix[14] /
@@ -1715,7 +1718,7 @@ void RB_SurfaceFlare( srfFlare_t *surf ) {
 	vec3_t		origin;
 	float		d, dist;
 
-	if ( !r_flares->integer ) {
+	if ( !r_flares->integer || r_potato->integer ) {
 		return;
 	}
 
