@@ -435,21 +435,14 @@ static void vk_create_bloom_renderpasses( void )
 
         // depth buffer
         def->attachments[1].loadOp           = VK_ATTACHMENT_LOAD_OP_LOAD;
-        def->attachments[1].storeOp          = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        // newjk: stored, a frame grab or a held frame after bloom resumes from this pass's contents
+        def->attachments[1].storeOp          = VK_ATTACHMENT_STORE_OP_STORE;
         def->attachments[1].stencilLoadOp    = VK_ATTACHMENT_LOAD_OP_LOAD;
-        def->attachments[1].stencilStoreOp   = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        def->attachments[1].stencilStoreOp   = VK_ATTACHMENT_STORE_OP_STORE;
 
         if (vk.msaaActive) {
             def->attachments[2].loadOp       = VK_ATTACHMENT_LOAD_OP_LOAD;
-            def->attachments[2].storeOp      = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        }
-
-        // newjk: a frame grab after bloom resumes from this pass's contents
-        if ( vk.captureTarget.active ) {
-            def->attachments[1].storeOp        = VK_ATTACHMENT_STORE_OP_STORE;
-            def->attachments[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
-            if ( vk.msaaActive )
-                def->attachments[2].storeOp    = VK_ATTACHMENT_STORE_OP_STORE;
+            def->attachments[2].storeOp      = VK_ATTACHMENT_STORE_OP_STORE;
         }
 
         vk_create_render_pass( rp );

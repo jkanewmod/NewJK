@@ -272,7 +272,7 @@ void CGVM_ROFF_NotetrackCallback( int entID, const char *notetrack ) {
 
 void CGVM_MapChange( void ) {
 	if ( cgvm->isLegacy ) {
-		VM_Call( cgvm, CG_MAP_CHANGE );
+		VM_Call( cgvm, CG_MAP_CHANGE, clc.serverCommandSequence );
 		return;
 	}
 	VMSwap v( cgvm );
@@ -880,6 +880,8 @@ static void KeycatchLock(int force) {
 // legacy syscall
 
 intptr_t CL_CgameSystemCalls( intptr_t *args ) {
+	SCR_StepLoadFade();
+
 	switch ( args[0] ) {
 		//rww - alright, DO NOT EVER add a GAME/CGAME/UI generic call without adding a trap to match, and
 		//all of these traps must be shared and have cases in sv_game, cl_cgame, and cl_ui. They must also
@@ -1224,6 +1226,15 @@ intptr_t CL_CgameSystemCalls( intptr_t *args ) {
 		return CL_DemoScan_Fetch( args[1], VMA(2), args[3] );
 	case CG_DEMOSCAN_CONTROL:
 		return CL_DemoScan_Control( args[1], args[2], args[3] );
+
+	case CG_R_HOLDFRAME:
+		return CL_HoldFrame( (qboolean)args[1] );
+
+	case CG_R_DRAWHELDFRAME:
+		return ( re->ext.DrawHeldFrame && !SCR_Fading() ) ? re->ext.DrawHeldFrame( 0, VMF(1) ) : qfalse;
+
+	case CG_KEEPBLOCK:
+		return CL_KeepBlock( VMA(1), (int)args[2], (qboolean)args[3] );
 
 	case CG_R_GETSURFACECOUNT:
 		return re->GetSurfaceCount();

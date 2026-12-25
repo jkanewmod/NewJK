@@ -1341,6 +1341,7 @@ const void	*RB_SwapBuffers( const void *data ) {
 	}
 
 	vk_present_frame();
+	vk_held_frame_submitted();
 
 	backEnd.projection2D = qfalse;
 	backEnd.doneSurfaces = qfalse;
@@ -1480,6 +1481,11 @@ void RB_ExecuteRenderCommands( const void *data ) {
 			break;
 		case RC_CAPTUREFRAME:	// newjk
 			data = RB_CaptureFrame( data );
+			break;
+		case RC_HOLDFRAME:	// newjk
+			RB_EndSurface();
+			vk_hold_frame( ( (const endFrameCommand_t *)data )->buffer );
+			data = (const void *)( (const endFrameCommand_t *)data + 1 );
 			break;
 		case RC_END_OF_LIST:
 		default:

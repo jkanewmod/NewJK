@@ -491,7 +491,10 @@ typedef enum cgameImportLegacy_e {
 	CG_DEMO_FLUSHRECORDING,		// ( void ) -> qboolean; writes out the demo being recorded
 	CG_FX_PLAY_EFFECT_ID_EX,	// ( int id, vec3_t org, vec3_t fwd, int classes, int minLife, int asOf ) -> int
 	CG_DEMO_SETRECORDCS,			// ( int index, const char *value ): replaces a configstring in the first gamestate of recorded demos; NULL = none
-	CG_SET_EXTENDED_TALK		// ( qboolean allowed ): the server supports crouching and marking team chat while typing
+	CG_SET_EXTENDED_TALK,		// ( qboolean allowed ): the server supports crouching and marking team chat while typing
+	CG_R_HOLDFRAME,				// ( qboolean hold ) -> qboolean; keeps what is drawn so far over a map load, or drops it
+	CG_R_DRAWHELDFRAME,			// ( float alpha ) -> qboolean; qfalse when there is none
+	CG_KEEPBLOCK				// ( void *data, int size, qboolean store ) -> int bytes; kept over a map load with the held picture
 } cgameImportLegacy_t;
 
 typedef enum cgameExportLegacy_e {

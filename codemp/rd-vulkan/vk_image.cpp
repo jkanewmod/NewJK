@@ -48,7 +48,6 @@ textureMode_t modes[] = {
 	{"GL_LINEAR_MIPMAP_LINEAR", GL_LINEAR_MIPMAP_LINEAR, GL_LINEAR}
 };
 
-void vk_update_descriptor_set( image_t *image, qboolean mipmap );
 
 // keeps IMGFLAG_2DMIPS images a little sharper than plain trilinear
 #define MIPS2D_LOD_BIAS -0.5f
@@ -213,7 +212,7 @@ static void R_AddImageToPool(image_t *image)
 	s_imagesTotal++;
 }
 
-static void vk_alloc_image_descriptor( image_t *image )
+void vk_alloc_image_descriptor( image_t *image )
 {
 	VkDescriptorSetAllocateInfo desc;
 

@@ -622,7 +622,9 @@ void CL_InitCGame( void ) {
 	CL_SetRecordConfigstring( -1, NULL );
 
 	// put away the console
-	Con_Close();
+	if ( !CL_FrameHeld() ) {
+		Con_Close();
+	}
 
 	// find the current mapname
 	info = cl.gameState.stringData + cl.gameState.stringOffsets[ CS_SERVERINFO ];
@@ -672,7 +674,14 @@ void CL_InitCGame( void ) {
 	}
 
 	// clear anything that got printed
-	Con_ClearNotify ();
+	if ( !CL_FrameHeld() ) {
+		Con_ClearNotify ();
+	}
+
+	// a demo goes active in the middle of a frame
+	if ( clc.demoplaying ) {
+		SCR_FadeFrom( FADE_GAME );
+	}
 }
 
 
@@ -836,7 +845,11 @@ void CL_FirstSnapshot( void ) {
 void CL_BecomeActive( void ) {
 	re->RegisterMedia_LevelLoadEnd();
 
+	if ( !clc.demoplaying ) {
+		SCR_FadeFrom( FADE_GAME );
+	}
 	cls.state = CA_ACTIVE;
+	CL_HeldFrameArrived();
 
 	// set the timedelta so we are exactly on this first frame
 	cl.serverTimeDelta = cl.snap.serverTime - cls.realtime;

@@ -657,6 +657,182 @@ void SCR_DrawScreenField( stereoFrame_t stereoFrame ) {
 	}
 }
 
+static struct {
+	screenFade_t	kind;
+	connstate_t		from;		// starts once this state is left
+	qboolean		black, started;
+	int				slot;		// 1: the load screen's own picture
+	int				time, last;
+} fade;
+
+#define FADE_MS 175
+
+static qboolean screenShown, loadScreenKept, grabScreen;
+static int updating;			// stays set when an error leaves SCR_UpdateScreen
+
+qboolean SCR_Fading( void ) {
+	return (qboolean)( fade.kind != FADE_NONE && !fade.black );
+}
+
+// a load redraws its screen only now and then: in between, a picture of it is shown
+static qboolean SCR_Loading( void ) {
+	return (qboolean)( cls.state == CA_LOADING || ( cls.state == CA_CONNECTED && clc.demoplaying ) );
+}
+
+void SCR_CancelFade( void ) {
+	const qboolean held = (qboolean)( SCR_Fading() && !fade.slot );
+
+	Com_Memset( &fade, 0, sizeof( fade ) );
+	if ( held && re && re->ext.HoldFrame ) {
+		re->ext.HoldFrame( 0, qfalse );
+	}
+	if ( loadScreenKept && !SCR_Loading() && cls.state != CA_PRIMED && re && re->ext.HoldFrame ) {
+		re->ext.HoldFrame( 1, qfalse );
+		loadScreenKept = qfalse;
+	}
+}
+
+static void SCR_BeginFade( screenFade_t kind, qboolean black ) {
+	fade.kind = kind;
+	fade.from = cls.state;
+	fade.black = black;
+	fade.slot = 0;
+	fade.started = qfalse;
+	fade.time = 0;
+	fade.last = Sys_Milliseconds();
+}
+
+static void SCR_DrawLoadFade( void );
+
+static qboolean SCR_Unwanted( void ) {
+	return (qboolean)( !scr_initialized || CL_FrameHeld() || !re || !re->ext.HoldFrame || !re->ext.DrawHeldFrame
+		|| cls.glconfig.stereoEnabled || cl_hiddenWindow->integer || CL_CaptureActive() || CL_VideoRecording() || cl_timedemo->integer );
+}
+
+void SCR_FadeFrom( screenFade_t kind ) {
+	// already kept, its screen is gone
+	if ( fade.kind != FADE_NONE && !fade.started && cls.state != fade.from ) {
+		return;
+	}
+	// in CA_LOADING cgame is still the old one, on cleared client state
+	if ( updating || cls.state == CA_LOADING || !cls.uiStarted || !cls.rendererStarted || SCR_Unwanted() ) {
+		SCR_CancelFade();
+		return;
+	}
+
+	if ( !screenShown ) {
+		SCR_BeginFade( kind, qtrue );
+		return;
+	}
+
+	// cgame draws the game as soon as it can
+	if ( kind == FADE_GAME ) {
+		if ( loadScreenKept ) {
+			const qboolean unfinished = (qboolean)( fade.kind != FADE_NONE && fade.started );
+
+			if ( unfinished ) {
+				grabScreen = qtrue;
+				SCR_DrawLoadFade();
+				grabScreen = qfalse;
+			} else {
+				SCR_CancelFade();
+			}
+			SCR_BeginFade( kind, qfalse );
+			fade.slot = unfinished ? 0 : 1;
+		}
+		return;
+	}
+
+	grabScreen = qtrue;
+	SCR_UpdateScreen();
+	if ( CL_FrameHeld() ) {
+		return;		// cgame took this very frame
+	}
+	SCR_BeginFade( kind, qfalse );
+}
+
+// an error left the current screen: only what is safe to draw again
+void CL_FadeFromError( void ) {
+	if ( cls.state == CA_LOADING || cls.state == CA_PRIMED ) {
+		if ( loadScreenKept && !SCR_Unwanted() ) {
+			SCR_CancelFade();
+			SCR_BeginFade( FADE_MENU, qfalse );
+			fade.slot = 1;
+		}
+	} else if ( cls.state > CA_DISCONNECTED && ( cls.state != CA_ACTIVE || cls.cgameStarted ) ) {
+		SCR_FadeFrom( FADE_MENU );
+	}
+}
+
+static void SCR_DrawFade( void ) {
+	const int now = Sys_Milliseconds();
+	float alpha;
+
+	if ( !screenShown && cls.state != CA_CINEMATIC ) {
+		screenShown = qtrue;
+		if ( fade.kind == FADE_NONE && cls.state == CA_DISCONNECTED && !cl_hiddenWindow->integer ) {
+			SCR_BeginFade( FADE_START, qtrue );
+			fade.from = CA_UNINITIALIZED;
+		}
+	}
+	if ( fade.kind == FADE_NONE ) {
+		return;
+	}
+	if ( CL_CaptureActive() || CL_VideoRecording() || cl_timedemo->integer ) {
+		SCR_CancelFade();
+		return;
+	}
+
+	if ( !fade.started ) {
+		if ( cls.state == fade.from ) {
+			// it was not left after all
+			if ( now - fade.last > 1000 && fade.from != CA_PRIMED ) {
+				SCR_CancelFade();
+			}
+			return;
+		}
+		fade.started = qtrue;
+		fade.last = now;
+		if ( fade.kind == FADE_MENU ) {
+			S_Fade( SFADE_IN );
+		}
+	}
+
+	// a slow frame doesn't skip ahead
+	fade.time += Com_Clampi( 0, 25, now - fade.last );
+	fade.last = now;
+	alpha = 1.0f - (float)fade.time / FADE_MS;
+	if ( alpha <= 0.0f ) {
+		SCR_CancelFade();
+	} else if ( fade.black ) {
+		const vec4_t color = { 0.0f, 0.0f, 0.0f, alpha };
+		SCR_FillRect( 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, color );
+	} else if ( !re->ext.DrawHeldFrame( fade.slot, alpha ) ) {
+		SCR_CancelFade();
+	}
+}
+
+static void SCR_DrawLoadFade( void ) {
+	updating = 1;
+	re->BeginFrame( STEREO_CENTER );
+	if ( re->ext.DrawHeldFrame( 1, 1.0f ) ) {
+		SCR_DrawFade();
+	} else {
+		SCR_CancelFade();
+	}
+	if ( grabScreen ) {
+		re->ext.HoldFrame( 0, qtrue );
+	}
+	re->EndFrame( NULL, NULL );
+	updating = 0;
+}
+
+void SCR_StepLoadFade( void ) {
+	if ( loadScreenKept && fade.started && !updating && SCR_Loading() && Sys_Milliseconds() - fade.last >= 16 ) {
+		SCR_DrawLoadFade();
+	}
+}
+
 extern void SetAlwaysOnTop(bool cgameStarted);
 
 /*
@@ -668,18 +844,19 @@ text to the screen.
 ==================
 */
 void SCR_UpdateScreen( void ) {
-	static int	recursive;
+	const qboolean grab = grabScreen;
 
+	grabScreen = qfalse;	// drawing can throw
 	if ( !scr_initialized ) {
 		return;				// not initialized yet
 	}
 
 	SetAlwaysOnTop(cls.cgameStarted);
 
-	if ( ++recursive > 2 ) {
+	if ( ++updating > 2 ) {
 		Com_Error( ERR_FATAL, "SCR_UpdateScreen: recursively called" );
 	}
-	recursive = 1;
+	updating = 1;
 
 	// If there is no VM, there are also no rendering commands issued. Stop the renderer in
 	// that case.
@@ -693,6 +870,15 @@ void SCR_UpdateScreen( void ) {
 			SCR_DrawScreenField( STEREO_CENTER );
 		}
 
+		if ( SCR_Loading() && !grab && !SCR_Unwanted() ) {
+			re->ext.HoldFrame( 1, qtrue );
+			loadScreenKept = qtrue;
+		}
+		SCR_DrawFade();
+		if ( grab && !CL_FrameHeld() ) {
+			re->ext.HoldFrame( 0, qtrue );
+		}
+
 		if ( com_speeds->integer ) {
 			re->EndFrame( &time_frontend, &time_backend );
 		} else {
@@ -700,5 +886,5 @@ void SCR_UpdateScreen( void ) {
 		}
 	}
 
-	recursive = 0;
+	updating = 0;
 }

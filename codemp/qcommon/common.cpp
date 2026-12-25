@@ -1188,6 +1188,21 @@ static const char *Com_ErrorString ( int code )
 	}
 }
 
+// draws the screen once more, which may fail again
+static void Com_FadeFromError( void ) {
+	char message[MAXPRINTMSG];
+
+	Q_strncpyz( message, com_errorMessage, sizeof( message ) );
+	com_errorEntered = qfalse;
+	try {
+		CL_FadeFromError();
+	} catch ( int ) {
+		Q_strncpyz( com_errorMessage, message, sizeof( com_errorMessage ) );
+		Cvar_Set( "com_errorMessage", message );
+	}
+	com_errorEntered = qtrue;
+}
+
 /*
 =================
 Com_CatchError
@@ -1207,6 +1222,7 @@ static void Com_CatchError ( int code )
 		Com_Printf ("********************\n"
 					"ERROR: %s\n"
 					"********************\n", com_errorMessage);
+		Com_FadeFromError();
 		SV_Shutdown (va("Server crashed: %s\n",  com_errorMessage));
 		CL_Disconnect( qtrue );
 		CL_FlushMemory( );

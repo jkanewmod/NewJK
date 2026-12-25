@@ -653,6 +653,7 @@ void vk_release_resources( qboolean keepImages ) {
     vk.pipelines_count = vk.pipelines_world_base;
 
     VK_CHECK(qvkResetDescriptorPool(vk.device, vk.descriptor_pool, 0));
+    vk_held_frame_descriptors_lost();
 
     if (vk_world.num_image_chunks > 1) {
         // if we allocated more than 2 image chunks - use doubled default size
@@ -710,6 +711,7 @@ void vk_end_frame( void )
     if ( vk.geometry_buffer_size_new )
     {
         vk_resize_geometry_buffer();
+        vk_held_frame_lost();
 		// issue: one frame may be lost during video recording
 		// solution: re-record all commands again? (might be complicated though)
         return;
@@ -1088,6 +1090,60 @@ void vk_capture_sweep( void )
     }
 }
 
+// newjk: goes on with the main attachments after something else interrupted their pass
+static void vk_resume_main_pass( void )
+{
+    VkCommandBuffer cb = vk.cmd->command_buffer;
+    uint32_t i, numSets;
+
+    // resume: refraction.extract is the main attachment set with everything loaded and stored
+    vk.renderPassIndex = RENDER_PASS_MAIN;
+    vk.renderWidth = glConfig.vidWidth;
+    vk.renderHeight = glConfig.vidHeight;
+    vk.renderScaleX = vk.renderScaleY = 1.0f;
+    vk_begin_render_pass( vk.render_pass.refraction.extract.handle, vk.framebuffers.main[vk.cmd->swapchain_image_index], qfalse, vk.renderWidth, vk.renderHeight );
+
+    // the capture pipeline clobbered the bound pipeline, set 0 and the push constants
+    vk.cmd->last_pipeline = VK_NULL_HANDLE;
+    vk.cmd->depth_range = DEPTH_RANGE_COUNT;
+    Com_Memset( &vk.cmd->scissor_rect, 0, sizeof( vk.cmd->scissor_rect ) );
+    vk_update_mvp( NULL );
+    numSets = ( vk.maxBoundDescriptorSets >= VK_DESC_COUNT ) ? VK_DESC_COUNT : 4;
+    for ( i = 0; i < numSets; i++ ) {
+        if ( vk.cmd->descriptor_set.current[i] == VK_NULL_HANDLE )
+            continue;
+        if ( i == VK_DESC_UNIFORM ) {
+            uint32_t offsets[VK_DESC_UNIFORM_COUNT], offset_count = 0;
+
+            offsets[offset_count++] = vk.cmd->descriptor_set.offset[i];
+            offsets[offset_count++] = vk.cmd->descriptor_set.offset[VK_DESC_UNIFORM_CAMERA_BINDING];
+            offsets[offset_count++] = vk.cmd->descriptor_set.offset[VK_DESC_UNIFORM_ENTITY_BINDING];
+            offsets[offset_count++] = vk.cmd->descriptor_set.offset[VK_DESC_UNIFORM_BONES_BINDING];
+            offsets[offset_count++] = vk.cmd->descriptor_set.offset[VK_DESC_UNIFORM_FOGS_BINDING];
+            offsets[offset_count++] = vk.cmd->descriptor_set.offset[VK_DESC_UNIFORM_GLOBAL_BINDING];
+            qvkCmdBindDescriptorSets( cb, VK_PIPELINE_BIND_POINT_GRAPHICS, vk.pipeline_layout, i, 1, &vk.cmd->descriptor_set.current[i], offset_count, offsets );
+        } else {
+            qvkCmdBindDescriptorSets( cb, VK_PIPELINE_BIND_POINT_GRAPHICS, vk.pipeline_layout, i, 1, &vk.cmd->descriptor_set.current[i], 0, NULL );
+        }
+    }
+}
+
+// newjk: keeps the frame as it is now, what follows is drawn on top
+void vk_hold_frame( int slot )
+{
+    if ( vk.deviceLost || vk.frame_count == 0 || !vk.fboActive || !vk.refractionActive || vk.renderPassIndex == RENDER_PASS_SCREENMAP )
+        return;
+
+    if ( vk.bloomActive ) {
+        vk.cmd->last_pipeline = VK_NULL_HANDLE;
+        vk_bloom();
+    }
+
+    vk_end_render_pass();
+    vk_record_held_frame( slot );
+    vk_resume_main_pass();
+}
+
 /*
 	newjk: grabs the frame as it is now (the cgame/ui boundary): ends the current pass, runs the capture
 	pass (gamma, downsample) into vk.capture.image, copies that into the slot's host buffer, then resumes
@@ -1099,7 +1155,6 @@ void vk_capture_frame( int slotIndex, qboolean clearAfter )
     VkImageMemoryBarrier ib;
     VkBufferMemoryBarrier bb;
     VkBufferImageCopy region;
-    uint32_t i, numSets;
 
     vk_end_render_pass();
 
@@ -1150,12 +1205,7 @@ void vk_capture_frame( int slotIndex, qboolean clearAfter )
     // and the next capture pass's external dependency waits on the fragment shader stage
     qvkCmdPipelineBarrier( cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0, NULL, 1, &ib );
 
-    // resume: refraction.extract is the main attachment set with everything loaded and stored
-    vk.renderPassIndex = RENDER_PASS_MAIN;
-    vk.renderWidth = glConfig.vidWidth;
-    vk.renderHeight = glConfig.vidHeight;
-    vk.renderScaleX = vk.renderScaleY = 1.0f;
-    vk_begin_render_pass( vk.render_pass.refraction.extract.handle, vk.framebuffers.main[vk.cmd->swapchain_image_index], qfalse, vk.renderWidth, vk.renderHeight );
+    vk_resume_main_pass();
 
     if ( clearAfter ) {
         VkClearAttachment attachment;
@@ -1170,30 +1220,6 @@ void vk_capture_frame( int slotIndex, qboolean clearAfter )
         rect.rect.extent.height = glConfig.vidHeight;
         rect.layerCount = 1;
         qvkCmdClearAttachments( cb, 1, &attachment, 1, &rect );
-    }
-
-    // the capture pipeline clobbered the bound pipeline, set 0 and the push constants
-    vk.cmd->last_pipeline = VK_NULL_HANDLE;
-    vk.cmd->depth_range = DEPTH_RANGE_COUNT;
-    Com_Memset( &vk.cmd->scissor_rect, 0, sizeof( vk.cmd->scissor_rect ) );
-    vk_update_mvp( NULL );
-    numSets = ( vk.maxBoundDescriptorSets >= VK_DESC_COUNT ) ? VK_DESC_COUNT : 4;
-    for ( i = 0; i < numSets; i++ ) {
-        if ( vk.cmd->descriptor_set.current[i] == VK_NULL_HANDLE )
-            continue;
-        if ( i == VK_DESC_UNIFORM ) {
-            uint32_t offsets[VK_DESC_UNIFORM_COUNT], offset_count = 0;
-
-            offsets[offset_count++] = vk.cmd->descriptor_set.offset[i];
-            offsets[offset_count++] = vk.cmd->descriptor_set.offset[VK_DESC_UNIFORM_CAMERA_BINDING];
-            offsets[offset_count++] = vk.cmd->descriptor_set.offset[VK_DESC_UNIFORM_ENTITY_BINDING];
-            offsets[offset_count++] = vk.cmd->descriptor_set.offset[VK_DESC_UNIFORM_BONES_BINDING];
-            offsets[offset_count++] = vk.cmd->descriptor_set.offset[VK_DESC_UNIFORM_FOGS_BINDING];
-            offsets[offset_count++] = vk.cmd->descriptor_set.offset[VK_DESC_UNIFORM_GLOBAL_BINDING];
-            qvkCmdBindDescriptorSets( cb, VK_PIPELINE_BIND_POINT_GRAPHICS, vk.pipeline_layout, i, 1, &vk.cmd->descriptor_set.current[i], offset_count, offsets );
-        } else {
-            qvkCmdBindDescriptorSets( cb, VK_PIPELINE_BIND_POINT_GRAPHICS, vk.pipeline_layout, i, 1, &vk.cmd->descriptor_set.current[i], 0, NULL );
-        }
     }
 }
 

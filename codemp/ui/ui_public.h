@@ -47,7 +47,8 @@ typedef enum uiMenuCommand_e {
 	UIMENU_SIEGEOBJECTIVES,
 	UIMENU_VOICECHAT,
 	UIMENU_CLOSEALL,
-	UIMENU_CLASSSEL
+	UIMENU_CLASSSEL,
+	UIMENU_RESUME		// what was open before the ui restarted
 } uiMenuCommand_t;
 
 #define SORT_HOST			0

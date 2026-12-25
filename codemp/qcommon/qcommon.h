@@ -980,6 +980,7 @@ void	CL_ForwardCommandToServer( const char *string );
 void CL_ShutdownAll( qboolean shutdownRef );
 // shutdown all the client stuff
 
+void CL_FadeFromError( void );
 void CL_FlushMemory( void );
 // dump all memory on an error
 

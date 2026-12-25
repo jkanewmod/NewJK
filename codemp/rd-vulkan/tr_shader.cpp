@@ -4836,6 +4836,11 @@ static void FixRenderCommandList( int newShader ) {
 				curCmd = (const void*)(db_cmd + 1);
 				break;
 			}
+			case RC_HOLDFRAME:	// newjk
+			{
+				curCmd = (const void*)((const endFrameCommand_t*)curCmd + 1);
+				break;
+			}
 			case RC_SWAP_BUFFERS:
 			{
 				const swapBuffersCommand_t* sb_cmd = (const swapBuffersCommand_t*)curCmd;
@@ -5111,6 +5116,16 @@ static void CreateInternalShaders( void )
 	stages[0].bundle[0].rgbGen = CGEN_IDENTITY_LIGHTING;
 	stages[0].stateBits = GLS_DEPTHTEST_DISABLE;
 	tr.cinematicShader = FinishShader();
+
+	for ( int i = 0; i < (int)ARRAY_LEN( tr.heldFrameShader ); i++ ) {
+		InitShader(va("<heldFrame%d>", i), lightmapsNone, stylesDefault);
+		stages[0].bundle[0].image[0] = tr.defaultImage;
+		stages[0].active = qtrue;
+		stages[0].bundle[0].rgbGen = CGEN_EXACT_VERTEX;
+		stages[0].bundle[0].alphaGen = AGEN_VERTEX;
+		stages[0].stateBits = GLS_DEPTHTEST_DISABLE | GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA;
+		tr.heldFrameShader[i] = FinishShader();
+	}
 }
 
 static void CreateExternalShaders( void )

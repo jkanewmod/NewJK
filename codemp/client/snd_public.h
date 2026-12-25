@@ -51,6 +51,10 @@ void S_StopSounds(void);	// from snd_dma.cpp
 // stop all sounds and the background track
 void S_StopAllSounds( void );
 
+// over everything, apart from the volume settings
+typedef enum { SFADE_NONE, SFADE_OUT, SFADE_IN } soundFade_t;
+void S_Fade( soundFade_t fade );
+
 // scan all MP3s in the sound dir and add maxvol info if necessary.
 void S_MP3_CalcVols_f( void );
 

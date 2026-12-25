@@ -221,6 +221,7 @@ static qboolean CL_ScanDemoFile( const char *demoPath, demoRaw_t *r ) {
 	}
 
 	while ( 1 ) {
+		SCR_StepLoadFade();
 		int			len, cmd, serverTime = 0;
 		msg_t		buf;
 		qboolean	gotTime = qfalse;
@@ -559,7 +560,7 @@ void CL_DemoSeekServer_f( void ) {
 }
 
 void CL_PlayDemo_f( void ) {
-	char		name[MAX_OSPATH], extension[32];
+	char		name[MAX_OSPATH], extension[32], argCopy[MAX_OSPATH];
 	char		*arg;
 	int			demoFileLen = 0;
 #ifdef _DEBUG
@@ -661,6 +662,10 @@ void CL_PlayDemo_f( void ) {
 		}
 		FS_FCloseFile(f);
 	}
+
+	Q_strncpyz( argCopy, arg, sizeof( argCopy ) );
+	arg = argCopy;
+	SCR_FadeFrom( FADE_CONNECT );	// can tokenize server commands
 
 	// make sure a local server is killed, now: a deferred kill would clear the clip map the demo loads below
 	// 2 means don't force disconnect of local client

@@ -960,7 +960,7 @@ void Message_Key( int key ) {
 	}
 
 	if ( key == A_ENTER || key == A_KP_ENTER ) {
-		if ( chatField.buffer[0] && cls.state == CA_ACTIVE ) {
+		if ( chatField.buffer[0] && ( cls.state == CA_ACTIVE || CL_FrameHeld() ) ) {
 			if (Q_strchrs(chatField.buffer, "%\"\xAC")) { // replace symbols
 				char tempBuf[MAX_EDIT_LINE] = { 0 };
 				Q_strncpyz(tempBuf, chatField.buffer, sizeof(tempBuf));
@@ -993,7 +993,9 @@ void Message_Key( int key ) {
 			else if ( chat_team )				Com_sprintf( buffer, sizeof( buffer ), "say_team \"%s\"\n", chatField.buffer );
 			else								Com_sprintf( buffer, sizeof( buffer ), "say \"%s\"\n", chatField.buffer );
 
-			CL_AddReliableCommand( buffer, qfalse );
+			if ( !CL_HoldChat( buffer ) ) {
+				CL_AddReliableCommand( buffer, qfalse );
+			}
 		}
 		Key_SetCatcher( Key_GetCatcher() & ~KEYCATCH_MESSAGE );
 		Field_Clear( &chatField );
@@ -1833,7 +1835,8 @@ void CL_KeyDownEvent( int key, unsigned time )
 
 		if ( !(Key_GetCatcher() & KEYCATCH_UI) ) {
 			// a demo opens its menu in any connected state: it is never "not in the game yet"
-			if ( cls.state == CA_ACTIVE || ( clc.demoplaying && cls.state >= CA_CONNECTED ) )
+			// pressed while a held map load blocked: not a wish to disconnect either
+			if ( cls.state == CA_ACTIVE || ( clc.demoplaying && cls.state >= CA_CONNECTED ) || ( CL_FrameHeld() && cls.state >= CA_LOADING ) )
 				UIVM_SetActiveMenu( UIMENU_INGAME );
 			else {
 				CL_Disconnect_f();

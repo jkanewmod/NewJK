@@ -1921,6 +1921,8 @@ void RB_ShowImages( void ) {
 
 static void RB_GammaCorrectRender()
 {
+	const uint32_t stateBits = glState.glStateBits;
+
 	qglPushAttrib(GL_CLIENT_ALL_ATTRIB_BITS);
 
 	RB_SetGL2D();
@@ -1962,6 +1964,7 @@ static void RB_GammaCorrectRender()
 	GL_SelectTexture(0);
 
 	qglPopAttrib();
+	glState.glStateBits = stateBits;	// what the pop brought back
 }
 
 
@@ -1984,6 +1987,100 @@ static void RB_DrawBlackBarsImage( int x, int y, int w, int h, float s, float t 
 }
 
 extern int giTextureBindNum;
+
+// frames kept, also over a map load, and drawn as pictures
+static struct {
+	GLuint		texnum;
+	int			width, height;
+	qboolean	valid;
+} heldFrames[2];
+
+static void RB_GrabHeldFrame( int slot )
+{
+	auto *held = &heldFrames[slot];
+
+	held->valid = qfalse;
+	if ( glConfig.vidWidth > glConfig.maxTextureSize || glConfig.vidHeight > glConfig.maxTextureSize )
+		return;
+
+	GL_SelectTexture( 0 );
+	if ( !held->texnum )
+		held->texnum = 1024 + giTextureBindNum++;
+	qglBindTexture( GL_TEXTURE_2D, held->texnum );
+	glState.currenttextures[0] = held->texnum;
+	// fails without room for it, or on old cards that only take powers of two
+	for ( int i = 0; i < 8 && qglGetError() != GL_NO_ERROR; i++ ) {}
+	qglCopyTexImage2D( GL_TEXTURE_2D, 0, GL_RGB8, 0, 0, glConfig.vidWidth, glConfig.vidHeight, 0 );
+	if ( qglGetError() != GL_NO_ERROR )
+		return;
+	qglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
+	qglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
+	qglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
+	qglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
+	held->width = glConfig.vidWidth;
+	held->height = glConfig.vidHeight;
+	held->valid = qtrue;
+}
+
+void RE_HoldFrame( int slot, qboolean hold )
+{
+	auto *held = &heldFrames[slot];
+
+	if ( hold ) {
+		if ( tr.registered ) {
+			R_IssuePendingRenderCommands();
+			if ( tess.numIndexes )
+				RB_EndSurface();
+			RB_GrabHeldFrame( slot );
+		}
+		return;
+	}
+
+	held->valid = qfalse;
+	if ( held->texnum && tr.registered ) {
+		// keeps the name, gives the memory back
+		R_IssuePendingRenderCommands();
+		GL_SelectTexture( 0 );
+		qglBindTexture( GL_TEXTURE_2D, held->texnum );
+		glState.currenttextures[0] = held->texnum;
+		qglTexImage2D( GL_TEXTURE_2D, 0, GL_RGB8, 1, 1, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL );
+	}
+}
+
+qboolean RE_DrawHeldFrame( int slot, float alpha )
+{
+	auto *held = &heldFrames[slot];
+
+	if ( !tr.registered || !held->valid || held->width != glConfig.vidWidth || held->height != glConfig.vidHeight )
+		return qfalse;
+
+	// frames queued behind texture uploads would all be shown at once
+	qglFinish();
+
+	R_IssuePendingRenderCommands();
+	if ( tess.numIndexes )
+		RB_EndSurface();
+
+	RB_SetGL2D();
+	GL_SelectTexture( 0 );
+	qglBindTexture( GL_TEXTURE_2D, held->texnum );
+	glState.currenttextures[0] = held->texnum;
+	GL_State( GLS_DEPTHTEST_DISABLE | GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA );
+	GL_TexEnv( GL_MODULATE );
+	qglColor4f( 1.0f, 1.0f, 1.0f, alpha );
+
+	qglBegin( GL_QUADS );
+		qglTexCoord2f( 0, 1 );
+		qglVertex2f( 0, 0 );
+		qglTexCoord2f( 1, 1 );
+		qglVertex2f( SCREEN_WIDTH, 0 );
+		qglTexCoord2f( 1, 0 );
+		qglVertex2f( SCREEN_WIDTH, SCREEN_HEIGHT );
+		qglTexCoord2f( 0, 0 );
+		qglVertex2f( 0, SCREEN_HEIGHT );
+	qglEnd();
+	return qtrue;
+}
 
 void RB_Present( void )
 {

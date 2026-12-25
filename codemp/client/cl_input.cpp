@@ -1079,7 +1079,7 @@ void CL_MouseEvent( int dx, int dy, int time ) {
 		UIVM_MouseEvent( dx, dy );
 	} else if ( Key_GetCatcher( ) & KEYCATCH_CGAME ) {
 		CGVM_MouseEvent( dx, dy );
-	} else {
+	} else if ( cls.state == CA_ACTIVE || !CL_FrameHeld() ) {
 		cl.mouseDx[cl.mouseIndex] += dx;
 		cl.mouseDy[cl.mouseIndex] += dy;
 	}

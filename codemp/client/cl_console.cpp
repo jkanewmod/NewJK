@@ -494,6 +494,10 @@ static void Con_Linefeed (qboolean skipnotify)
 {
 	int		i;
 
+	if ( CL_FrameHeld() && cls.state != CA_ACTIVE ) {
+		skipnotify = qtrue;		// load output
+	}
+
 	// mark time for transparent overlay
 	if (con.current >= 0)
 	{
@@ -1218,13 +1222,28 @@ void Con_DrawConsole( void ) {
 		Con_DrawSolidConsole( con.displayFrac );
 	} else {
 		// draw notify lines
-		if ( cls.state == CA_ACTIVE && !CL_CaptureOwnsNotify() ) {
+		if ( ( cls.state == CA_ACTIVE || CL_FrameHeld() ) && !CL_CaptureOwnsNotify() ) {
 			Con_DrawNotify ();
 		}
 	}
 }
 
 //================================================================
+
+// notify lines don't age while a picture is held
+static void Con_HoldNotify( void ) {
+	static int	heldTime;
+	int			i;
+
+	if ( heldTime ) {
+		for ( i = 0; i < NUM_CON_TIMES; i++ ) {
+			if ( con.notifyTime[i] ) {
+				con.notifyTime[i] = Q_min( con.notifyTime[i] + cls.realtime - heldTime, cls.realtime );
+			}
+		}
+	}
+	heldTime = CL_FrameHeld() ? cls.realtime : 0;
+}
 
 /*
 ==================
@@ -1235,6 +1254,7 @@ Scroll it up or down
 */
 void Con_RunConsole (void) {
 	ConSel_Frame();
+	Con_HoldNotify();
 
 	float distance = Q_isanumber(cl_consoleHeight->string) ? Com_Clamp(0.1f, 1.0f, cl_consoleHeight->value) : 0.5f;
 

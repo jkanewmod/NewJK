@@ -398,6 +398,8 @@ std::unique_ptr<char[]> GetKeyValue(const char *input, const char *key) {
 
 // table is painted from *paintedtime to endtime into dest; muted zeroes every volume; transferToDma = the speaker
 // paint (music, the test tone, the output mute, the DMA buffer and the AVI audio)
+static void S_FadePaintBuffer( int count );
+
 void S_PaintChannelsCore( channel_t *table, int *paintedtime, int endtime, portable_samplepair_t *dest, qboolean muted, qboolean transferToDma ) {
 	int 	i;
 	int 	end;
@@ -600,12 +602,75 @@ void S_PaintChannelsCore( channel_t *table, int *paintedtime, int endtime, porta
 			if ( CL_CaptureMuteSpeakers() ) {
 				Com_Memset( paintbuffer, 0, ( end - painted ) * sizeof( paintbuffer[0] ) );
 			}
+			S_FadePaintBuffer( end - painted );
 			// transfer out according to DMA format
 			S_TransferPaintBuffer( end );
 		}
 		*paintedtime = end;
 	}
 }
+
+#define SFADE_SECONDS 0.3f
+#define SFADE_SILENCE ( 64 << 8 )
+
+static float fadeGain = 1.0f, fadeTarget = 1.0f;
+static int fadeInTime;
+
+void S_Fade( soundFade_t fade ) {
+	if ( fade == SFADE_IN ) {
+		fadeGain = 0.0f;
+		fadeInTime = Sys_Milliseconds();
+	} else if ( fade == SFADE_NONE ) {
+		fadeGain = 1.0f;
+	}
+	fadeTarget = ( fade == SFADE_OUT ) ? 0.0f : 1.0f;
+}
+
+static void S_StepFade( float seconds ) {
+	if ( fadeGain < fadeTarget ) {
+		fadeGain = Q_min( fadeTarget, fadeGain + seconds / SFADE_SECONDS );
+	} else if ( fadeGain > fadeTarget ) {
+		fadeGain = Q_max( fadeTarget, fadeGain - seconds / SFADE_SECONDS );
+	}
+}
+
+static void S_FadePaintBuffer( int count ) {
+	const float step = 1.0f / dma.speed;
+	qboolean waiting;
+	int i;
+
+	if ( fadeGain == 1.0f && fadeTarget == 1.0f ) {
+		return;
+	}
+	// a fade in starts with the first sound, music may take a moment
+	waiting = (qboolean)( fadeGain == 0.0f && fadeTarget == 1.0f && Sys_Milliseconds() - fadeInTime < 500 );
+	for ( i = 0; i < count; i++ ) {
+		if ( waiting && abs( paintbuffer[i].left ) < SFADE_SILENCE && abs( paintbuffer[i].right ) < SFADE_SILENCE ) {
+			continue;
+		}
+		waiting = qfalse;
+		S_StepFade( step );
+		paintbuffer[i].left = (int)( paintbuffer[i].left * fadeGain );
+		paintbuffer[i].right = (int)( paintbuffer[i].right * fadeGain );
+	}
+}
+
+#ifdef USE_OPENAL
+void S_AL_UpdateFade( qboolean muted ) {
+	static float applied = 1.0f;
+	static int lastTime;
+	const int now = Sys_Milliseconds();
+
+	S_StepFade( Com_Clampi( 0, 50, now - lastTime ) * 0.001f );
+	lastTime = now;
+	if ( muted ) {
+		applied = -1.0f;	// unmuting sets the gain to 1
+	} else if ( applied != fadeGain ) {
+		applied = fadeGain;
+		alListenerf( AL_GAIN, fadeGain );
+	}
+}
+#endif
 
 void S_PaintChannels( int endtime ) {
 	S_PaintChannelsCore( s_channels, &s_paintedtime, endtime, paintbuffer, (qboolean)( s_mute->integer

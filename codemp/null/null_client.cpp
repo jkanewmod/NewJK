@@ -76,6 +76,9 @@ void CL_JoystickEvent( int axis, int value, int time ) {
 void CL_InitKeyCommands( void ) {
 }
 
+void CL_FadeFromError( void ) {
+}
+
 void CL_FlushMemory( void ) {
 }
 

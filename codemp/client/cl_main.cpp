@@ -560,6 +560,109 @@ void CL_FlushMemory( void ) {
 	CL_StartHunkUsers();
 }
 
+// a picture is kept over a map load
+static qboolean frameHeld;
+
+// what cgame hands to the next cgame, as long as the picture is kept
+static byte keptBlock[32768];
+static int keptSize;
+
+// chat entered meanwhile
+static char heldChat[4][MAX_STRING_CHARS];
+static int numHeldChat;
+
+static qboolean heldMenu;
+
+qboolean CL_FrameHeld( void ) {
+	return frameHeld;
+}
+
+static void CL_EndFrameHold( void ) {
+	frameHeld = heldMenu = qfalse;
+	keptSize = numHeldChat = 0;
+}
+
+// what cgame has drawn so far is kept, or the picture is dropped
+qboolean CL_HoldFrame( qboolean hold ) {
+	if ( !re || !re->ext.HoldFrame ) {
+		return qfalse;
+	}
+	if ( hold ) {
+		SCR_CancelFade();
+	}
+	if ( !SCR_Fading() ) {
+		re->ext.HoldFrame( 0, hold );
+	}
+	if ( hold ) {
+		if ( !frameHeld ) {
+			CL_EndFrameHold();
+			frameHeld = qtrue;
+			S_Fade( SFADE_OUT );
+		}
+	}
+	else if ( frameHeld ) {
+		CL_EndFrameHold();
+		S_Fade( SFADE_NONE );
+	}
+	return qtrue;
+}
+
+void CL_DropHeldFrame( void ) {
+	CL_HoldFrame( qfalse );
+}
+
+// the new map is up; cgame drops the picture itself
+void CL_HeldFrameArrived( void ) {
+	int i;
+
+	if ( !frameHeld ) {
+		CL_DropHeldFrame();
+		return;
+	}
+
+	for ( i = 0; i < numHeldChat; i++ ) {
+		CL_AddReliableCommand( heldChat[i], qfalse );
+	}
+	if ( heldMenu && cls.uiStarted ) {
+		UIVM_SetActiveMenu( UIMENU_RESUME );
+	}
+	CL_EndFrameHold();
+	S_Fade( SFADE_IN );
+}
+
+// the ui is about to restart
+void CL_HoldMenu( void ) {
+	if ( frameHeld && ( Key_GetCatcher() & KEYCATCH_UI ) ) {
+		heldMenu = qtrue;
+	}
+}
+
+qboolean CL_HoldChat( const char *cmd ) {
+	if ( !frameHeld ) {
+		return qfalse;
+	}
+	if ( numHeldChat < (int)ARRAY_LEN( heldChat ) ) {
+		Q_strncpyz( heldChat[numHeldChat++], cmd, sizeof( heldChat[0] ) );
+	}
+	return qtrue;
+}
+
+int CL_KeepBlock( void *data, int size, qboolean store ) {
+	if ( store ) {
+		if ( !frameHeld || size <= 0 || size > (int)sizeof( keptBlock ) ) {
+			return 0;
+		}
+		Com_Memcpy( keptBlock, data, size );
+		keptSize = size;
+		return size;
+	}
+	if ( !keptSize || size < keptSize ) {
+		return 0;
+	}
+	Com_Memcpy( data, keptBlock, keptSize );
+	return keptSize;
+}
+
 /*
 =====================
 CL_MapLoading
@@ -690,6 +793,7 @@ void CL_Disconnect( qboolean showMainMenu ) {
 	}
 	CL_DemoRelease();
 	CL_CaptureReset();
+	CL_DropHeldFrame();
 
 	if ( cls.uiStarted && showMainMenu ) {
 		UIVM_SetActiveMenu( UIMENU_NONE );
@@ -883,6 +987,7 @@ void CL_Disconnect_f( void ) {
 	SCR_StopCinematic();
 	Cvar_Set("ui_singlePlayerActive", "0");
 	if ( cls.state != CA_DISCONNECTED && cls.state != CA_CINEMATIC ) {
+		SCR_FadeFrom( FADE_MENU );
 		Com_Error (ERR_DISCONNECT, "Disconnected from server");
 	}
 }
@@ -909,7 +1014,7 @@ CL_Connect_f
 ================
 */
 void CL_Connect_f( void ) {
-	char	*server;
+	char	server[MAX_OSPATH];
 	const char	*serverString;
 
 	if ( Cmd_Argc() != 2 ) {
@@ -919,6 +1024,9 @@ void CL_Connect_f( void ) {
 
 	// save arguments for reconnect
 	Q_strncpyz( cl_reconnectArgs, Cmd_Args(), sizeof( cl_reconnectArgs ) );
+	Q_strncpyz( server, Cmd_Argv( 1 ), sizeof( server ) );
+
+	SCR_FadeFrom( FADE_CONNECT );	// can tokenize server commands
 
 	Cvar_Set("ui_singlePlayerActive", "0");
 
@@ -927,8 +1035,6 @@ void CL_Connect_f( void ) {
 
 	// clear any previous "server full" type messages
 	clc.serverMessage[0] = 0;
-
-	server = Cmd_Argv (1);
 
 	if ( com_sv_running->integer && !strcmp( server, "localhost" ) ) {
 		// if running a local server, kill it
@@ -1355,6 +1461,8 @@ void CL_Vid_Restart_f( void ) {
 
 	// don't let them loop during the restart
 	S_StopAllSounds();
+	SCR_CancelFade();
+	CL_DropHeldFrame();
 	// shutdown the UI
 	CL_ShutdownUI();
 	// shutdown the CGame
@@ -1511,6 +1619,10 @@ void CL_DownloadsComplete( void ) {
 		// by sending the donedl command we request a new gamestate
 		// so we don't want to load stuff yet
 		return;
+	}
+
+	if ( cls.state < CA_LOADING ) {
+		SCR_FadeFrom( FADE_LOAD );
 	}
 
 	// let the client game init and load data
@@ -1680,6 +1792,7 @@ void CL_InitDownloads(void) {
 		if ( *clc.downloadList ) {
 			// if autodownloading is not enabled on the server
 			cls.state = CA_CONNECTED;
+			CL_DropHeldFrame();
 
 			*clc.downloadTempName = *clc.downloadName = 0;
 			Cvar_Set( "cl_downloadName", "" );
@@ -1812,6 +1925,7 @@ void CL_DisconnectPacket( netadr_t from ) {
 
 	// drop the connection (FIXME: connection dropped dialog)
 	Com_Printf( "Server disconnected for unknown reason\n" );
+	SCR_FadeFrom( FADE_MENU );
 
 	CL_Disconnect( qtrue );
 }
@@ -2289,6 +2403,7 @@ void CL_CheckTimeout( void ) {
 		if (++cl.timeoutcount > 5) {	// timeoutcount saves debugger
 			const char *psTimedOut = SE_GetString("MP_SVGAME_SERVER_CONNECTION_TIMED_OUT");
 			Com_Printf ("\n%s\n",psTimedOut);
+			SCR_FadeFrom( FADE_MENU );
 			Com_Error(ERR_DROP, psTimedOut);
 			//CL_Disconnect( qtrue );
 			return;

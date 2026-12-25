@@ -550,7 +550,12 @@ void CL_ParseGamestate( msg_t *msg ) {
 	int				cmd;
 	char			*s;
 
-	Con_Close();
+	if ( cls.state == CA_ACTIVE && !clc.demoplaying ) {
+		SCR_FadeFrom( FADE_LOAD );
+	}
+	if ( !CL_FrameHeld() ) {
+		Con_Close();
+	}
 
 	clc.connectPacketCount = 0;
 
@@ -844,6 +849,12 @@ void CL_ParseCommandString( msg_t *msg ) {
 		return;
 	}
 	clc.serverCommandSequence = seq;
+
+	// cgame only reads it while it draws
+	if ( !clc.demoplaying && !Q_stricmpn( s, "disconnect", 10 ) ) {
+		SCR_FadeFrom( FADE_MENU );
+		CL_DropHeldFrame();		// while it is kept, cgame reads no commands
+	}
 
 	index = seq & (MAX_RELIABLE_COMMANDS-1);
 	/*

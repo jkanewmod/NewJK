@@ -528,6 +528,13 @@ void CL_SetRecordConfigstring( int index, const char *value );
 
 void CL_Init (void);
 void CL_FlushMemory(void);
+qboolean CL_HoldFrame( qboolean hold );
+void CL_HeldFrameArrived( void );
+void CL_HoldMenu( void );
+qboolean CL_HoldChat( const char *cmd );
+void CL_DropHeldFrame( void );
+qboolean CL_FrameHeld( void );
+int CL_KeepBlock( void *data, int size, qboolean store );
 void CL_ShutdownAll( qboolean shutdownRef );
 void CL_AddReliableCommand( const char *cmd, qboolean isDisconnectCmd );
 
@@ -744,6 +751,13 @@ void IN_SetTextCursor( qboolean ibeam );
 //
 void	SCR_Init (void);
 void	SCR_UpdateScreen (void);
+
+// the screen being left fades out on top of the next one
+typedef enum { FADE_NONE, FADE_START, FADE_CONNECT, FADE_LOAD, FADE_GAME, FADE_MENU } screenFade_t;
+void	SCR_FadeFrom( screenFade_t kind );	// call before leaving a screen
+void	SCR_CancelFade( void );
+qboolean SCR_Fading( void );
+void	SCR_StepLoadFade( void );
 
 void	SCR_DebugGraph (float value, int color);
 

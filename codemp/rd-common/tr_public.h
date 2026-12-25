@@ -285,6 +285,10 @@ typedef struct refexport_s {
 		const vec_t*		(*GetViewPosition)						();
 		// names a stretch of image loading: "menu" or "load"; NULL ends it, "" ends it unsaved
 		void				(*ImageHints)							( const char *list );
+		// keeps what is drawn so far, also over a map load, or drops it; two slots; may be NULL
+		void				(*HoldFrame)							( int slot, qboolean hold );
+		// draws it over the whole screen; qfalse when there is none
+		qboolean			(*DrawHeldFrame)						( int slot, float alpha );
 	} ext;
 
 } refexport_t;

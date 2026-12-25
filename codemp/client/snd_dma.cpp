@@ -764,8 +764,12 @@ void S_Shutdown( void )
 	Mutes / Unmutes all OpenAL sound
 */
 #ifdef USE_OPENAL
+void S_AL_UpdateFade( qboolean muted );
+static qboolean s_alMuted;
+
 void S_AL_MuteAllSounds(qboolean bMute)
 {
+     s_alMuted = bMute;
      if (!s_soundStarted)
           return;
 
@@ -2890,6 +2894,12 @@ void S_Update( void ) {
 		// add raw data from streamed samples
 		S_UpdateBackgroundTrack();
 	}
+
+#ifdef USE_OPENAL
+	if ( s_UseOpenAL ) {
+		S_AL_UpdateFade( s_alMuted );
+	}
+#endif
 
 	// mix some sound
 	S_Update_();

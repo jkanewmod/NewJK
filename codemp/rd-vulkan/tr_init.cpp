@@ -1287,6 +1287,8 @@ void RE_Shutdown( qboolean destroyWindow, qboolean restarting ) {
 	//vk_release_resources(); not merged yet (https://github.com/ec-/Quake3e/commit/d31b84ebf2ab702686e98dff40b7673473026b30)
 
 	if (destroyWindow) {
+		if ( vk.device != VK_NULL_HANDLE && qvkDeviceWaitIdle )
+			vk_free_held_frame();
 		vk_shutdown();
 
 		// the library is unloaded after this, and the cache and the ghoul2 info array with it
@@ -1687,6 +1689,8 @@ Q_EXPORT refexport_t* QDECL GetRefAPI( int apiVersion, refimport_t *rimp ) {
 
 	re.ext.Font_StrLenPixels				= RE_Font_StrLenPixelsNew;
 	re.ext.ImageHints						= RE_ImageHints;
+	re.ext.HoldFrame						= RE_HoldFrame;
+	re.ext.DrawHeldFrame					= RE_DrawHeldFrame;
 	re.ext.GetFrustum                       = RE_GetFrustum;
 	re.ext.GetViewPosition                  = RE_GetViewPosition;
 

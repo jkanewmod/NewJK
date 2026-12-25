@@ -1647,6 +1647,7 @@ typedef struct trGlobals_s {
 	shader_t				*defaultShader;
 	shader_t				*whiteShader;
 	shader_t				*cinematicShader;
+	shader_t				*heldFrameShader[2];
 	shader_t				*shadowShader;
 	shader_t				*distortionShader;
 	shader_t				*projectionShadowShader;
@@ -2769,7 +2770,8 @@ typedef enum {
 	RC_AUTO_MAP,
 	RC_VIDEOFRAME,
 	RC_CLEARCOLOR,
-	RC_CAPTUREFRAME		// newjk
+	RC_CAPTUREFRAME,	// newjk
+	RC_HOLDFRAME		// newjk
 } renderCommand_t;
 
 // newjk: grab the frame into ring slot `slot` (reserved by RE_CaptureFrame)
@@ -2891,6 +2893,16 @@ void		vk_upload_image( image_t *image, byte *pic );
 void		vk_upload_image_data( image_t *image, int x, int y, int width, int height, int mipmaps, byte *pixels, int size, qboolean update ) ;
 void		vk_generate_image_upload_data( image_t *image, byte *data, Image_Upload_Data *upload_data );
 void		vk_create_image( image_t *image, int width, int height, int mip_levels );
+void		vk_alloc_image_descriptor( image_t *image );
+void		vk_update_descriptor_set( image_t *image, qboolean mipmap );
+void		vk_free_held_frame( void );
+void		vk_held_frame_descriptors_lost( void );
+void		vk_record_held_frame( int slot );
+void		vk_hold_frame( int slot );
+void		vk_held_frame_submitted( void );
+void		vk_held_frame_lost( void );
+void		RE_HoldFrame( int slot, qboolean hold );
+qboolean	RE_DrawHeldFrame( int slot, float alpha );
 void		vk_clean_staging_buffer( void );
 void		vk_flush_upload_batch( void );
 
