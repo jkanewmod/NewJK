@@ -504,7 +504,9 @@ static void CL_DemoPrescanSlice( int budgetMsec ) {
 			break;
 		}
 		Demo_ReadRecord( demoIndex );
-		if ( budgetMsec > 0 && Sys_Milliseconds() - began >= budgetMsec ) {
+		SCR_StepLoadFade();
+		// the map load would freeze a half done fade
+		if ( budgetMsec > 0 && Sys_Milliseconds() - began >= budgetMsec && !SCR_LoadFading() ) {
 			break;
 		}
 	}

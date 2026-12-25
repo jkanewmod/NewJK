@@ -737,6 +737,10 @@ void CL_PlayDemo_f( void ) {
 	tIndex = Sys_Milliseconds();
 #endif
 	CL_DemoPrescanIndex( name );
+	while ( SCR_LoadFading() ) {
+		SCR_StepLoadFade();
+		Sys_Sleep( 1 );
+	}
 #ifdef _DEBUG
 	tIndex = Sys_Milliseconds() - tIndex;
 	Com_Printf( "Demo opened in %dms (scan %d, cache %d, index %d) at %d\n", Sys_Milliseconds() - t0, tScan, tCache, tIndex, t0 );

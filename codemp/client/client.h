@@ -758,6 +758,7 @@ void	SCR_FadeFrom( screenFade_t kind );	// call before leaving a screen
 void	SCR_CancelFade( void );
 qboolean SCR_Fading( void );
 void	SCR_StepLoadFade( void );
+qboolean SCR_LoadFading( void );
 
 void	SCR_DebugGraph (float value, int color);
 

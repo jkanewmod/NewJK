@@ -827,8 +827,13 @@ static void SCR_DrawLoadFade( void ) {
 	updating = 0;
 }
 
+// it only moves when stepped
+qboolean SCR_LoadFading( void ) {
+	return (qboolean)( loadScreenKept && fade.started && !updating && SCR_Loading() );
+}
+
 void SCR_StepLoadFade( void ) {
-	if ( loadScreenKept && fade.started && !updating && SCR_Loading() && Sys_Milliseconds() - fade.last >= 16 ) {
+	if ( SCR_LoadFading() && Sys_Milliseconds() - fade.last >= 16 ) {
 		SCR_DrawLoadFade();
 	}
 }
