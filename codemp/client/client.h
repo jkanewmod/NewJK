@@ -522,6 +522,7 @@ extern	cvar_t	*ui_forceAlignment;
 //
 // cl_main
 //
+void CL_SetRecordConfigstring( int index, const char *value );
 
 void CL_Init (void);
 void CL_FlushMemory(void);
@@ -801,6 +802,7 @@ void LAN_LoadCachedServers();
 void LAN_SaveServersToCache();
 void LAN_InitRecentServers( void );
 void LAN_SetRecentServerName( netadr_t adr, const char *name );
+void LAN_SetServerCountry( netadr_t adr, const char *country );
 void CL_UpdateJumpList( void );
 void LAN_AddRecentServer( netadr_t adr, const char *name );
 

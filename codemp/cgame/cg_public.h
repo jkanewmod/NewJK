@@ -489,7 +489,8 @@ typedef enum cgameImportLegacy_e {
 	CG_CAPTURE_AUDIOCONTROL,	// ( int op, int value ) -> int
 	CG_S_STARTLOCALSOUND_EX,	// ( sfxHandle_t sfx, int channelNum, int flags )
 	CG_DEMO_FLUSHRECORDING,		// ( void ) -> qboolean; writes out the demo being recorded
-	CG_FX_PLAY_EFFECT_ID_EX		// ( int id, vec3_t org, vec3_t fwd, int classes, int minLife, int asOf ) -> int
+	CG_FX_PLAY_EFFECT_ID_EX,	// ( int id, vec3_t org, vec3_t fwd, int classes, int minLife, int asOf ) -> int
+	CG_DEMO_SETRECORDCS			// ( int index, const char *value ): replaces a configstring in the first gamestate of recorded demos; NULL = none
 } cgameImportLegacy_t;
 
 typedef enum cgameExportLegacy_e {

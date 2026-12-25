@@ -618,6 +618,8 @@ void CL_InitCGame( void ) {
 
 	t1 = Sys_Milliseconds();
 
+	CL_SetRecordConfigstring( -1, NULL );
+
 	// put away the console
 	Con_Close();
 

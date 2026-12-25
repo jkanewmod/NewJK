@@ -22,6 +22,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 */
 
 #include "client.h"
+#include <vector>
 
 // This is for compatibility of old servercache only
 // Remove when 64-bit
@@ -469,6 +470,41 @@ void LAN_GetServerAddressString( int source, int n, char *buf, int buflen ) {
 	buf[0] = '\0';
 }
 
+// the countries servers report, by address; not in serverInfo_t, whose size servercache.dat depends on
+typedef struct lanCountry_s {
+	netadr_t	adr;
+	char		country[3];
+} lanCountry_t;
+
+static std::vector<lanCountry_t> lanCountries;
+
+void LAN_SetServerCountry( netadr_t adr, const char *country ) {
+	const bool valid = strlen( country ) == 2 && Q_isalpha( country[0] ) && Q_isalpha( country[1] );
+	for ( size_t i = 0; i < lanCountries.size(); i++ ) {
+		if ( !NET_CompareAdr( lanCountries[i].adr, adr ) )
+			continue;
+		if ( valid )
+			Q_strncpyz( lanCountries[i].country, country, sizeof( lanCountries[i].country ) );
+		else
+			lanCountries.erase( lanCountries.begin() + i );
+		return;
+	}
+	if ( valid && lanCountries.size() < MAX_GLOBAL_SERVERS ) {
+		lanCountry_t entry;
+		entry.adr = adr;
+		Q_strncpyz( entry.country, country, sizeof( entry.country ) );
+		lanCountries.push_back( entry );
+	}
+}
+
+static const char *LAN_GetServerCountry( const netadr_t &adr ) {
+	for ( size_t i = 0; i < lanCountries.size(); i++ ) {
+		if ( NET_CompareAdr( lanCountries[i].adr, adr ) )
+			return lanCountries[i].country;
+	}
+	return "";
+}
+
 /*
 ====================
 LAN_GetServerInfo
@@ -520,6 +556,7 @@ void LAN_GetServerInfo( int source, int n, char *buf, int buflen ) {
 		Info_SetValueForKey( info, "addr", NET_AdrToString(server->adr));
 		Info_SetValueForKey( info, "g_humanplayers", va( "%i", server->humans ) );
 		Info_SetValueForKey( info, "bots", va( "%i", server->bots ) );
+		Info_SetValueForKey( info, "country", LAN_GetServerCountry( server->adr ) );
 //		Info_SetValueForKey( info, "sv_allowAnonymous", va("%i", server->allowAnonymous));
 //		Info_SetValueForKey( info, "pure", va("%i", server->pure ) );
 		Q_strncpyz(buf, info, buflen);

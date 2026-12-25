@@ -274,6 +274,14 @@ void CL_DemoFilename( char *buf, int bufSize ) {
 	Com_sprintf( buf, bufSize, "demo%s", timeStr );
 }
 
+static int	clRecordCSIndex = -1;
+static char	clRecordCS[MAX_INFO_STRING];
+
+void CL_SetRecordConfigstring( int index, const char *value ) {
+	clRecordCSIndex = value && index >= 0 && index < MAX_CONFIGSTRINGS ? index : -1;
+	Q_strncpyz( clRecordCS, value ? value : "", sizeof( clRecordCS ) );
+}
+
 /*
 ====================
 CL_Record_f
@@ -368,12 +376,17 @@ void CL_Record_f( void ) {
 	MSG_WriteByte (&buf, svc_gamestate);
 	MSG_WriteLong (&buf, CL_DemoPack_RecordStart() );
 
-	// configstrings
+	// configstrings; the replacement only if playback has room for it, and for some growth
+	const qboolean useRecordCS = (qboolean)( clRecordCSIndex >= 0 &&
+		cl.gameState.dataCount + strlen( clRecordCS ) + 1 + 256 <= MAX_GAMESTATE_CHARS );
 	for ( i = 0 ; i < MAX_CONFIGSTRINGS ; i++ ) {
-		if ( !cl.gameState.stringOffsets[i] ) {
+		if ( useRecordCS && i == clRecordCSIndex ) {
+			s = clRecordCS;
+		} else if ( cl.gameState.stringOffsets[i] ) {
+			s = cl.gameState.stringData + cl.gameState.stringOffsets[i];
+		} else {
 			continue;
 		}
-		s = cl.gameState.stringData + cl.gameState.stringOffsets[i];
 		MSG_WriteByte (&buf, svc_configstring);
 		MSG_WriteShort (&buf, i);
 		MSG_WriteBigString (&buf, s);
@@ -3588,6 +3601,9 @@ static void CL_SetServerInfo(serverInfo_t *server, const char *info, int ping) {
 
 static void CL_SetServerInfoByAddress(netadr_t from, const char *info, int ping) {
 	int i;
+
+	if (info)
+		LAN_SetServerCountry(from, Info_ValueForKey(info, "country"));
 
 	for (i = 0; i < MAX_OTHER_SERVERS; i++) {
 		if (NET_CompareAdr(from, cls.localServers[i].adr)) {

@@ -1374,6 +1374,10 @@ intptr_t CL_CgameSystemCalls( intptr_t *args ) {
 		s_startFlags = 0;
 		return 0;
 
+	case CG_DEMO_SETRECORDCS:
+		CL_SetRecordConfigstring( args[1], (const char *)VMA(2) );
+		return 0;
+
 	case CG_DEMO_FLUSHRECORDING:
 		if ( clc.demorecording && clc.demofile ) {
 			FS_Flush( clc.demofile );
