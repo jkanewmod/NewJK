@@ -1434,7 +1434,7 @@ static const GPUProgramDesc *LoadProgramSource(
 		Com_sprintf(programPath, sizeof(programPath), "glsl/%s.glsl", programName);
 
 		long size = ri.FS_ReadFile(programPath, (void **)&buffer);
-		if ( size )
+		if ( size > 0 )
 		{
 			GPUProgramDesc *externalProgramDesc = ojkAlloc<GPUProgramDesc>(allocator);
 			*externalProgramDesc = ParseProgramSource(allocator, buffer);
@@ -2878,6 +2878,7 @@ void GLSL_ShutdownGPUShaders(void)
 	for ( i = 0; i < 2; i++)
 		GLSL_DeleteGPUShader(&tr.calclevels4xShader[i]);
 
+	GLSL_DeleteGPUShader(&tr.gammaShader);
 	GLSL_DeleteGPUShader(&tr.highpassShader);
 	GLSL_DeleteGPUShader(&tr.ssaoShader);
 

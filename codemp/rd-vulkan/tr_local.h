@@ -2027,7 +2027,6 @@ extern Vk_World		vk_world;			// this data is cleared during ref re-init
 extern cvar_t	*r_ignore;				// used for debugging anything
 extern cvar_t	*r_verbose;				// used for verbose debug spew
 
-extern cvar_t	*r_znear;				// near Z clip plane
 extern cvar_t	*r_zproj;				// z distance of projection plane
 
 extern cvar_t	*r_stencilbits;			// number of desired stencil bits

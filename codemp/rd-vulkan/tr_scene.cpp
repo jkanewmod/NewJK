@@ -581,7 +581,7 @@ void RE_RenderScene( const refdef_t *fd ) {
 	parms.num_dlights = tr.refdef.num_dlights;
 #endif
 
-	parms.zNear = r_znear->value;
+	parms.zNear = R_ZNearForFov( tr.refdef.fov_x, tr.refdef.fov_y );	// newjk: not a cvar
 
 	parms.fovX = tr.refdef.fov_x;
 	parms.fovY = tr.refdef.fov_y;

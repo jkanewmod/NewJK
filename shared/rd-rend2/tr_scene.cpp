@@ -627,7 +627,7 @@ void RE_RenderScene( const refdef_t *fd )
 		parms.viewportHeight = fd->height;
 		parms.isPortal = qfalse;
 		parms.isSkyPortal = qfalse;
-		parms.zNear = r_znear->value;
+		parms.zNear = R_ZNearForFov( fd->fov_x, fd->fov_y );	// newjk: not a cvar
 
 		parms.fovX = fd->fov_x;
 		parms.fovY = fd->fov_y;

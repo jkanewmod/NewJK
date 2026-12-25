@@ -2136,7 +2136,7 @@ static const void *RB_PrefilterEnvMap(const void *data) {
 static void RB_RenderSSAO()
 {
 	const float zmax = backEnd.viewParms.zFar;
-	const float zmin = r_znear->value;
+	const float zmin = backEnd.viewParms.zNear;
 	const vec4_t viewInfo = { zmax / zmin, zmax, 0.0f, 0.0f };
 
 	FBO_Bind(tr.quarterFbo[0]);

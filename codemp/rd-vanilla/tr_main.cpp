@@ -506,7 +506,7 @@ void R_SetupProjection( void ) {
 	//
 	// set up projection matrix
 	//
-	zNear	= r_znear->value;
+	zNear	= R_ZNearForFov( tr.refdef.fov_x, tr.refdef.fov_y );
 	zFar	= tr.viewParms.zFar;
 
 	ymax = zNear * tan( tr.refdef.fov_y * M_PI / 360.0f );

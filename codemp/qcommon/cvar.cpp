@@ -433,6 +433,12 @@ cvar_t *Cvar_Get( const char *var_name, const char *var_value, uint32_t flags, c
 				flags &= ~CVAR_SERVER_CREATED;
 		}
 
+		// a cheat's default never comes from a menu file that set it before it was registered
+		if ( (flags & CVAR_CHEAT) && !(var->flags & CVAR_CHEAT) ) {
+			Cvar_FreeString( var->resetString );
+			var->resetString = CopyString( var_value );
+		}
+
 		var->flags |= flags;
 
 		// only allow one non-empty reset string without a warning
@@ -631,6 +637,13 @@ cvar_t *Cvar_Set2( const char *var_name, const char *value, uint32_t defaultFlag
 			return var;
 		}
 
+		// before the latch, which would take effect on the next restart
+		if ( (var->flags & CVAR_CHEAT) && !cvar_cheats->integer )
+		{
+			Com_Printf ("%s is cheat protected.\n", var_name);
+			return var;
+		}
+
 		if (var->flags & CVAR_LATCH)
 		{
 			if (var->latchedString)
@@ -649,12 +662,6 @@ cvar_t *Cvar_Set2( const char *var_name, const char *value, uint32_t defaultFlag
 			var->latchedString = CopyString(value);
 			var->modified = qtrue;
 			var->modificationCount++;
-			return var;
-		}
-
-		if ( (var->flags & CVAR_CHEAT) && !cvar_cheats->integer )
-		{
-			Com_Printf ("%s is cheat protected.\n", var_name);
 			return var;
 		}
 	}
@@ -795,6 +802,14 @@ void Cvar_VM_Set( const char *var_name, const char *value, vmSlots_t vmslot )
 			Com_Error( ERR_DROP, "%s tried to set \"%s\" to \"%s\"", vmStrs[vmslot], var_name, value );
 		else
 			Com_Error( ERR_DROP, "%s tried to modify \"%s\"", vmStrs[vmslot], var_name );
+		return;
+	}
+
+	// menu files set cvars through cgame and ui
+	if ( vmslot != VM_GAME && flags != CVAR_NONEXISTENT
+		&& ( !Q_stricmp( var_name, "sv_cheats" ) || ( (flags & CVAR_CHEAT) && !cvar_cheats->integer ) ) )
+	{
+		Com_DPrintf( "%s is cheat protected.\n", var_name );
 		return;
 	}
 

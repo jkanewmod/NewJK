@@ -561,7 +561,7 @@ static void R_SetupFrustum( viewParms_t *dest, const float xmin, const float xma
 	// near clipping plane
 	VectorCopy(dest->ori.axis[0], dest->frustum[4].normal);
 	dest->frustum[4].type = PLANE_NON_AXIAL;
-	dest->frustum[4].dist = DotProduct(ofsorigin, dest->frustum[4].normal) + r_znear->value;
+	dest->frustum[4].dist = DotProduct(ofsorigin, dest->frustum[4].normal) + dest->zNear;
 	SetPlaneSignbits(&dest->frustum[4]);
 }
 

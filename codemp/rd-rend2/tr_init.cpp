@@ -58,7 +58,6 @@ cvar_t	*r_ignore;
 
 cvar_t	*r_detailTextures;
 
-cvar_t	*r_znear;
 cvar_t	*r_zproj;
 cvar_t	*r_stereoSeparation;
 
@@ -1608,7 +1607,10 @@ void R_Register( void )
 	r_greyscale = ri.Cvar_Get("r_greyscale", "0", CVAR_ARCHIVE | CVAR_LATCH, "");
 	ri.Cvar_CheckRange(r_greyscale, 0, 1, qfalse);
 
-	r_externalGLSL = ri.Cvar_Get( "r_externalGLSL", "0", CVAR_LATCH, "" );
+	r_externalGLSL = ri.Cvar_Get( "r_externalGLSL", "0", CVAR_CHEAT, "" );
+	// newjk: it may have been set before this renderer registered it as a cheat
+	if ( !ri.Cvar_VariableIntegerValue( "sv_cheats" ) )
+		ri.Cvar_Set( "r_externalGLSL", "0" );
 
 	r_hdr = ri.Cvar_Get( "r_hdr", "1", CVAR_ARCHIVE | CVAR_LATCH, "Disable/enable rendering in HDR" );
 	r_floatLightmap = ri.Cvar_Get( "r_floatLightmap", "0", CVAR_ARCHIVE | CVAR_LATCH, "Disable/enable HDR lightmap support" );
@@ -1684,8 +1686,6 @@ void R_Register( void )
 	r_lodCurveError = ri.Cvar_Get( "r_lodCurveError", "250", CVAR_ARCHIVE_ND, "" );
 	r_lodbias = ri.Cvar_Get( "r_lodbias", "0", CVAR_ARCHIVE, "" );
 	r_flares = ri.Cvar_Get ("r_flares", "0", CVAR_ARCHIVE, "" );
-	r_znear = ri.Cvar_Get( "r_znear", "4", CVAR_ARCHIVE_ND, "" );
-	ri.Cvar_CheckRange( r_znear, 0.001f, 200, qfalse );
 	r_autolodscalevalue	= ri.Cvar_Get( "r_autolodscalevalue", "0", CVAR_ROM, "" );
 	r_zproj = ri.Cvar_Get( "r_zproj", "64", CVAR_ARCHIVE, "" );
 	r_stereoSeparation = ri.Cvar_Get( "r_stereoSeparation", "64", CVAR_ARCHIVE, "" );
@@ -1773,7 +1773,7 @@ void R_Register( void )
 	r_logFile = ri.Cvar_Get( "r_logFile", "0", CVAR_CHEAT, "" );
 	r_debugSurface = ri.Cvar_Get ("r_debugSurface", "0", CVAR_CHEAT, "");
 	r_nobind = ri.Cvar_Get ("r_nobind", "0", CVAR_CHEAT, "");
-	r_showtris = ri.Cvar_Get ("r_showtris", "0", CVAR_NONE, "");
+	r_showtris = ri.Cvar_Get ("r_showtris", "0", CVAR_CHEAT, "");
 	r_showsky = ri.Cvar_Get ("r_showsky", "0", CVAR_CHEAT, "");
 	r_shownormals = ri.Cvar_Get ("r_shownormals", "0", CVAR_CHEAT, "");
 	r_clear = ri.Cvar_Get ("r_clear", "0", CVAR_CHEAT, "");
@@ -2143,6 +2143,7 @@ static void R_ShutdownBackEndFrameData()
 }
 
 static bool r_cacheGPUShaders = false;
+static qboolean r_loadedExternalGLSL = qfalse;
 
 void R_ClearTr(void)
 {
@@ -2290,7 +2291,10 @@ void R_Init( void ) {
 	FBO_Init();
 
 	if (!r_cacheGPUShaders)
+	{
+		r_loadedExternalGLSL = (qboolean)( r_externalGLSL->integer != 0 );
 		GLSL_LoadGPUShaders();
+	}
 	r_cacheGPUShaders = false;
 
 	R_InitShaders (qfalse);
@@ -2357,7 +2361,8 @@ void RE_Shutdown( qboolean destroyWindow, qboolean restarting ) {
 		R_DeleteTextures();
 		R_DestroyGPUBuffers();
 
-		if (!destroyWindow && !restarting)
+		// newjk: external shaders are loaded again, the cvar may have been reset
+		if (!destroyWindow && !restarting && !r_loadedExternalGLSL)
 		{
 			r_cacheGPUShaders = true;
 			glState.currentProgram = 0;

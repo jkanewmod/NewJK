@@ -1086,7 +1086,6 @@ extern glstate_t	glState;		// outside of TR since it shouldn't be cleared during
 extern cvar_t	*r_ignore;				// used for debugging anything
 extern cvar_t	*r_verbose;				// used for verbose debug spew
 
-extern cvar_t	*r_znear;				// near Z clip plane
 
 extern cvar_t	*r_stencilbits;			// number of desired stencil bits
 extern cvar_t	*r_depthbits;			// number of desired depth bits

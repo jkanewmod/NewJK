@@ -1027,7 +1027,7 @@ void R_SetupProjectionZ(viewParms_t *dest)
 {
 	float zNear, zFar, depth;
 
-	zNear   = dest->zNear  * tr.widthRatioCoef;
+	zNear   = dest->zNear;
 	zFar	= dest->zFar;
 
 	depth	= zFar - zNear;
@@ -1544,7 +1544,6 @@ qboolean R_MirrorViewBySurface (msurface_t *surface, int entityNum) {
 	newParms = tr.viewParms;
 	newParms.isPortal = qtrue;
 	newParms.zFar = 0.0f;
-	newParms.zNear = r_znear->value;
 	newParms.flags &= ~VPF_FARPLANEFRUSTUM;
 	if ( !R_GetPortalOrientations(surface, entityNum, &surfaceOri, &camera,
 		newParms.pvsOrigin, &newParms.isMirror ) ) {
@@ -2556,7 +2555,7 @@ void R_SetupViewParms(const trRefdef_t *refdef)
 
 	tr.viewParms.viewportWidth = refdef->width;
 	tr.viewParms.viewportHeight = refdef->height;
-	tr.viewParms.zNear = r_znear->value;
+	tr.viewParms.zNear = R_ZNearForFov( refdef->fov_x, refdef->fov_y );	// newjk: not a cvar
 
 	tr.viewParms.fovX = refdef->fov_x;
 	tr.viewParms.fovY = refdef->fov_y;

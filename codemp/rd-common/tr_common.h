@@ -113,4 +113,20 @@ void RE_SaveJPG( const char * filename, int quality, int image_width, int image_
 // Save raw image data as PNG image file.
 int RE_SavePNG( const char *filename, byte *buf, size_t width, size_t height, int byteDepth );
 
+/*
+================================================================================
+ Near plane
+================================================================================
+*/
+#define ZNEAR_CLEARANCE		3.9f	// the view origin is kept 4 units away from solids
+
+// the largest near plane whose corners stay within ZNEAR_CLEARANCE of the view origin
+static inline float R_ZNearForFov( float fovX, float fovY )
+{
+	const float x = tanf( fovX * (float)M_PI / 360.0f );
+	const float y = tanf( fovY * (float)M_PI / 360.0f );
+
+	return ZNEAR_CLEARANCE / sqrtf( 1.0f + x * x + y * y );
+}
+
 #endif
