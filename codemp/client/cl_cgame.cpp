@@ -587,6 +587,7 @@ CL_ShutdonwCGame
 ====================
 */
 void CL_ShutdownCGame( void ) {
+	cl.extendedTalk = qfalse;
 	CL_DemoApiDetach();
 	CL_DemoSetConsumedKeys( NULL, 0 );
 	Key_SetCatcher( Key_GetCatcher( ) & ~KEYCATCH_CGAME );
@@ -631,6 +632,9 @@ void CL_InitCGame( void ) {
 #if defined(DISCORD) && !defined(_DEBUG)
 	CL_UpdateDiscordServerInfo(info);
 #endif
+
+	// cgame sets this again if the server supports it
+	cl.extendedTalk = qfalse;
 
 	// load the dll
 	CL_BindCGame();

@@ -647,6 +647,92 @@ static void CL_AutoMapKey(int autoMapKey, qboolean up)
 }
 
 
+// the server supports crouching and marking team chat with BUTTON_TALK set
+static qboolean CL_ExtendedTalk( void ) {
+	return (qboolean)(cl.extendedTalk && cls.state == CA_ACTIVE && cls.cgameStarted && !clc.demoplaying);
+}
+
+/*
+Duck hold: a crouch held when something catches the keys is kept until
+shortly after they are released
+*/
+#define DUCK_HOLD_TAIL	1000
+
+extern int keycatchLockTime;
+
+static qboolean	duckHold;
+static qboolean	duckHoldEnding;		// keys are released, duckHoldEndTime is valid
+static qboolean	duckHoldLastCmd;	// crouch was pressed, hold covers only the next command
+static int		duckHoldEndTime;
+
+// a change means a respawn, the count alone restarts with a team change or map_restart
+static int		duckHoldSpawnCount, duckHoldTeam, duckHoldServerBit;
+
+static qboolean CL_DuckHoldActive( void ) {
+	const playerState_t *ps = &cl.snap.ps;
+
+	if ( !duckHold )
+		return qfalse;
+
+	if ( cls.state != CA_ACTIVE || clc.demoplaying || !cl.snap.valid ||
+		ps->clientNum != clc.clientNum || (ps->pm_flags & PMF_FOLLOW) ||
+		(ps->pm_type != PM_NORMAL && ps->pm_type != PM_JETPACK && ps->pm_type != PM_FLOAT && ps->pm_type != PM_FREEZE) ||
+		ps->stats[STAT_HEALTH] <= 0 || ps->m_iVehicleNum ||
+		ps->persistant[PERS_SPAWN_COUNT] != duckHoldSpawnCount || ps->persistant[PERS_TEAM] != duckHoldTeam ||
+		(cl.snap.snapFlags & SNAPFLAG_SERVERCOUNT) != duckHoldServerBit ||
+		(keycatchLockTime && Sys_Milliseconds() < keycatchLockTime) ||	// forced to run
+		(duckHoldEnding && !duckHoldLastCmd && Sys_Milliseconds() - duckHoldEndTime >= 0) )
+		duckHold = qfalse;
+
+	return duckHold;
+}
+
+void CL_DuckHoldCatcherChange( int oldCatcher, int newCatcher ) {
+	if ( !oldCatcher && newCatcher ) {
+		duckHold = (qboolean)((in_down.active && !in_up.active) || CL_DuckHoldActive());
+		duckHoldSpawnCount = cl.snap.ps.persistant[PERS_SPAWN_COUNT];
+		duckHoldTeam = cl.snap.ps.persistant[PERS_TEAM];
+		duckHoldServerBit = cl.snap.snapFlags & SNAPFLAG_SERVERCOUNT;
+		duckHoldEnding = duckHoldLastCmd = qfalse;
+	}
+	else if ( oldCatcher && !newCatcher ) {
+		duckHoldEnding = qtrue;
+		duckHoldEndTime = Sys_Milliseconds() + DUCK_HOLD_TAIL;
+	}
+}
+
+static void CL_DuckHoldMove( usercmd_t *cmd ) {
+	if ( !CL_DuckHoldActive() )
+		return;
+
+	// joystick jump
+	if ( duckHoldEnding && cmd->upmove > 0 ) {
+		duckHold = qfalse;
+		return;
+	}
+
+	// the first command of a key press can have no upmove yet
+	if ( duckHoldLastCmd ) {
+		duckHold = qfalse;
+		cmd->upmove = -127;
+		return;
+	}
+
+	// crouch would trigger a getup
+	if ( cl.snap.ps.forceHandExtend == HANDEXTEND_KNOCKDOWN ) {
+		if ( Key_GetCatcher() )
+			cmd->upmove = 0;
+		return;
+	}
+
+	if ( Key_GetCatcher() && !CL_ExtendedTalk() ) {
+		// this server ignores crouch with BUTTON_TALK, so leave it out and drop all other input here
+		cmd->buttons = 0;
+		cmd->forwardmove = cmd->rightmove = 0;
+	}
+	cmd->upmove = -127;
+}
+
 void IN_UpDown(void)
 {
 	if (g_clAutoMapMode)
@@ -655,6 +741,8 @@ void IN_UpDown(void)
 	}
 	else
 	{
+		if ( duckHoldEnding )
+			duckHold = qfalse;	// jump takes over
 		IN_KeyDown(&in_up);
 	}
 }
@@ -677,6 +765,8 @@ void IN_DownDown(void)
 	}
 	else
 	{
+		if ( duckHoldEnding )
+			duckHoldLastCmd = qtrue;	// crouch key takes over
 		IN_KeyDown(&in_down);
 	}
 }
@@ -688,7 +778,13 @@ void IN_DownUp(void)
 	}
 	else
 	{
+		const qboolean wasActive = in_down.active;
+
 		IN_KeyUp(&in_down);
+
+		// a real release or a toggle script ends the hold, Key_ClearStates (time 0) doesn't
+		if ( wasActive && !in_down.active && (Cmd_Argc() < 3 || atoi( Cmd_Argv( 2 ) )) )
+			duckHold = qfalse;
 	}
 }
 void IN_LeftDown(void) {IN_KeyDown(&in_left);}
@@ -910,8 +1006,6 @@ void CL_AdjustAngles( void ) {
 		cl.viewangles[PITCH] += speed*cl_pitchspeed->value * CL_KeyState (&in_lookdown);
 	}
 }
-
-extern int keycatchLockTime;
 
 /*
 ================
@@ -1276,6 +1370,14 @@ void CL_CmdButtons( usercmd_t *cmd ) {
 		cmd->buttons |= BUTTON_ANY;
 	}
 
+	// both together mean typing a team message, so never send them together otherwise
+	if ( (cmd->buttons & BUTTON_TALK) && CL_ExtendedTalk() ) {
+		if ( Key_GetCatcher( ) == KEYCATCH_MESSAGE && chat_team && chat_playerNum == -1 )
+			cmd->buttons |= BUTTON_ANY;
+		else
+			cmd->buttons &= ~BUTTON_ANY;
+	}
+
 	if (cl_useToggle->integer)
 		cmd->buttons |= BUTTON_USE;
 
@@ -1533,6 +1635,8 @@ usercmd_t CL_CreateCmd( void ) {
 
 	// get basic movement from joystick
 	CL_JoystickMove( &cmd );
+
+	CL_DuckHoldMove( &cmd );
 
 	// check to make sure the angles haven't wrapped
 	if ( cl.viewangles[PITCH] - oldAngles[PITCH] > 90 ) {

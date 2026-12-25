@@ -1854,6 +1854,10 @@ intptr_t CL_CgameSystemCalls( intptr_t *args ) {
 		KeycatchLock(args[1]);
 		return 0;
 
+	case CG_SET_EXTENDED_TALK:
+		cl.extendedTalk = (qboolean)!!args[1];
+		return 0;
+
 	default:
 		assert(0); // bk010102
 		Com_Error( ERR_DROP, "Bad cgame system trap: %ld", (long int) args[0] );

@@ -184,6 +184,7 @@ typedef struct clientActive_s {
 		int				levelStartTime;
 	} discord;
 #endif
+	qboolean		extendedTalk;	// set by cgame, read through CL_ExtendedTalk
 } clientActive_t;
 
 extern	clientActive_t		cl;
@@ -455,6 +456,7 @@ void CL_DemoSeekServer_f( void );
 #ifdef DEMO_DEBUG
 void CL_DemoRawGolden_f( void );
 #endif
+void CL_DuckHoldCatcherChange( int oldCatcher, int newCatcher );
 extern	cvar_t	*cl_keycatchLock;
 
 extern	cvar_t	*cl_yawspeed;

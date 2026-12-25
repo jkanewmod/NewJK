@@ -1980,8 +1980,10 @@ Key_SetCatcher
 extern void IN_SetTextInput(qboolean on);
 void Key_SetCatcher( int catcher ) {
 	// If the catcher state is changing, clear all key states
-	if ( catcher != keyCatchers )
+	if ( catcher != keyCatchers ) {
+		CL_DuckHoldCatcherChange( keyCatchers, catcher );
 		Key_ClearStates();
+	}
 
 	IN_SetTextInput((qboolean)!!(catcher & ~( clc.demoplaying ? KEYCATCH_CGAME : 0 )));
 
