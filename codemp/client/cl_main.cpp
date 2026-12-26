@@ -3543,7 +3543,7 @@ void CL_Init( void ) {
 	// cgame might not be initialized before menu is used
 	Cvar_Get ("cg_viewsize", "100", CVAR_ARCHIVE );
 
-	cl_ratioFix = Cvar_Get("cl_ratioFix", "0", CVAR_ARCHIVE, "Reduce font width on widescreen aspect ratios to 4:3 proportions");
+	cl_ratioFix = Cvar_Get("cl_ratioFix", "0", CVAR_ARCHIVE, "Reduce font width on widescreen aspect ratios to 4:3 proportions (always on at 21:9 and wider)");
 
 	cl_fixSimultaneousInputs = Cvar_Get("cl_fixSimultaneousInputs", "1", CVAR_ARCHIVE, "Accomodate simultaneous general command inputs");
 	ui_forceAlignment = Cvar_Get("ui_forceAlignment", "", CVAR_ROM | CVAR_TEMP, 0);

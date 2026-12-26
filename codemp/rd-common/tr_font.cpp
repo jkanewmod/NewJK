@@ -1390,10 +1390,10 @@ float RE_Font_StrLenPixelsNew( const char *psText, const int iFontHandle, const 
 
 			float fValue = iPixelAdvance * ((uiLetter > (unsigned)g_iNonScaledCharRange) ? fScaleAsian : fScale);
 
-			if ( r_aspectCorrectFonts->integer == 1 || cl_ratioFix->integer == 1) {
+			if ( r_aspectCorrectFonts->integer == 1 || tr.ratioFix == 1) {
 				fValue *= tr.widthRatioCoef;
 			}
-			else if ( r_aspectCorrectFonts->integer == 2 || cl_ratioFix->integer == 2 ) {
+			else if ( r_aspectCorrectFonts->integer == 2 || tr.ratioFix == 2 ) {
 				fValue = ceilf(
 					fValue * ((float)(SCREEN_WIDTH * glConfig.vidHeight) / (float)(SCREEN_HEIGHT * glConfig.vidWidth))
 				);
@@ -1589,7 +1589,7 @@ void RE_Font_DrawString(int ox, int oy, const char *psText, const float *rgba, c
 			break;
 		case 32:						// Space
 			pLetter = curfont->GetLetter(' ');
-			if (cl_ratioFix->integer == 1)
+			if (tr.ratioFix == 1)
 				fx += curfont->mbRoundCalcs ? Round(pLetter->horizAdvance * fScale) : pLetter->horizAdvance * fScale * tr.widthRatioCoef;
 			else
 				fx += curfont->mbRoundCalcs ? Round(pLetter->horizAdvance * fScale) : pLetter->horizAdvance * fScale;
@@ -1647,8 +1647,8 @@ void RE_Font_DrawString(int ox, int oy, const char *psText, const float *rgba, c
 					fy += 3.0f; // I'm sick and tired of going round in circles trying to do this legally, so bollocks to it
 				}
 
-				if (cl_ratioFix->integer == 1) {
-					RE_StretchPic(curfont->mbRoundCalcs ? fx + Round(pLetter->horizOffset * fThisScale) : fx + pLetter->horizOffset * fThisScale, // float x
+				if (tr.ratioFix == 1) {
+					RE_StretchPic(curfont->mbRoundCalcs ? fx + Round(pLetter->horizOffset * fThisScale) : fx + pLetter->horizOffset * fThisScale * tr.widthRatioCoef, // float x
 						(uiLetter > (unsigned)g_iNonScaledCharRange) ? fy - fAsianYAdjust : fy,	// float y
 						curfont->mbRoundCalcs ? Round(pLetter->width * fThisScale) : pLetter->width * fThisScale * tr.widthRatioCoef,	// float w
 						curfont->mbRoundCalcs ? Round(pLetter->height * fThisScale) : pLetter->height * fThisScale, // float h
@@ -1673,10 +1673,10 @@ void RE_Font_DrawString(int ox, int oy, const char *psText, const float *rgba, c
 						hShader							// qhandle_t hShader
 					);
 				}
-				if ( r_aspectCorrectFonts->integer == 1 || cl_ratioFix->integer == 1) {
+				if ( r_aspectCorrectFonts->integer == 1 || tr.ratioFix == 1) {
 					fx += fAdvancePixels * tr.widthRatioCoef;
 				}
-				else if ( r_aspectCorrectFonts->integer == 2 || cl_ratioFix->integer == 2 ) {
+				else if ( r_aspectCorrectFonts->integer == 2 || tr.ratioFix == 2 ) {
 					fx += ceilf( fAdvancePixels * tr.widthRatioCoef);
 				}
 				else {
@@ -1809,7 +1809,7 @@ void RE_Font_DrawString_Float(float ox, float oy, const char *psText, const floa
 			break;
 		case 32:						// Space
 			pLetter = curfont->GetLetter(' ');
-			if (cl_ratioFix->integer == 1)
+			if (tr.ratioFix == 1)
 				fx += curfont->mbRoundCalcs ? Round(pLetter->horizAdvance * fScale) : pLetter->horizAdvance * fScale * tr.widthRatioCoef;
 			else
 				fx += curfont->mbRoundCalcs ? Round(pLetter->horizAdvance * fScale) : pLetter->horizAdvance * fScale;
@@ -1867,11 +1867,11 @@ void RE_Font_DrawString_Float(float ox, float oy, const char *psText, const floa
 					fy += 3.0f; // I'm sick and tired of going round in circles trying to do this legally, so bollocks to it
 				}
 
-				RE_StretchPic(curfont->mbRoundCalcs ? fx + Round(pLetter->horizOffset * fThisScale) : fx + pLetter->horizOffset * fThisScale, // float x
+				RE_StretchPic(curfont->mbRoundCalcs ? fx + Round(pLetter->horizOffset * fThisScale) : fx + pLetter->horizOffset * fThisScale * (tr.ratioFix == 1 ? tr.widthRatioCoef : 1.0f), // float x
 					(uiLetter > (unsigned)g_iNonScaledCharRange) ? fy - fAsianYAdjust : fy,	// float y
 					curfont->mbRoundCalcs
 					? Round(pLetter->width * fThisScale)
-					: (cl_ratioFix->integer == 1 ? pLetter->width * fThisScale * tr.widthRatioCoef : pLetter->width * fThisScale)
+					: (tr.ratioFix == 1 ? pLetter->width * fThisScale * tr.widthRatioCoef : pLetter->width * fThisScale)
 					,	// float w
 					curfont->mbRoundCalcs ? Round(pLetter->height * fThisScale) : pLetter->height * fThisScale, // float h
 					pLetter->s,						// float s1
@@ -1881,10 +1881,10 @@ void RE_Font_DrawString_Float(float ox, float oy, const char *psText, const floa
 													//lastcolour.c,
 					hShader							// qhandle_t hShader
 				);
-				if (r_aspectCorrectFonts->integer == 1 || cl_ratioFix->integer == 1) {
+				if (r_aspectCorrectFonts->integer == 1 || tr.ratioFix == 1) {
 					fx += fAdvancePixels  * tr.widthRatioCoef;
 				}
-				else if (r_aspectCorrectFonts->integer == 2 || cl_ratioFix->integer == 2) {
+				else if (r_aspectCorrectFonts->integer == 2 || tr.ratioFix == 2) {
 					fx += ceilf(fAdvancePixels * tr.widthRatioCoef);
 				}
 				else {

@@ -110,6 +110,7 @@ static void vk_restore_window_target( void )
 	vk.captureTarget.active = qfalse;
 	vk.captureTarget.width = vk.captureTarget.height = 0;
 	vk.captureTarget.outWidth = vk.captureTarget.outHeight = 0;
+	R_Set2DRatio();
 }
 
 /*
@@ -193,6 +194,7 @@ qboolean RE_SetCaptureTarget( int width, int height, int ssaa )
 		gls.captureHeight = vk.captureTarget.outHeight;
 		// the capture pass's 2:1 downsample is one bilinear tap per output pixel, the 2x2 average
 		vk.blitFilter = GL_LINEAR;
+		R_Set2DRatio();
 	}
 
 	res = vk_recreate_render_targets();

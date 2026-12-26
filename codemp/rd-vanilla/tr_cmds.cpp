@@ -423,6 +423,11 @@ void RE_BeginFrame( stereoFrame_t stereoFrame ) {
 		r_potato->modified = qfalse;
 	}
 
+	if ( cl_ratioFix->modified ) {
+		R_Set2DRatio();
+		cl_ratioFix->modified = qfalse;
+	}
+
 	//
 	// gamma stuff
 	//

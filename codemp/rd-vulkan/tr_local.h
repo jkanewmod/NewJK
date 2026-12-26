@@ -1749,6 +1749,7 @@ typedef struct trGlobals_s {
 	float					distanceCull;
 
 	float					widthRatioCoef;
+	int						ratioFix;				// RatioFixInEffect
 
 	int						dynamicGlowWidth;
 	int						dynamicGlowHeight;

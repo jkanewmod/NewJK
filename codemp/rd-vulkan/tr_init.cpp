@@ -354,10 +354,22 @@ void RE_SetLightStyle( int style, int color );
 void RE_GetBModelVerts( int bmodelIndex, vec3_t *verts, vec3_t normal );
 
 void R_Set2DRatio( void ) {
-	if (cl_ratioFix->integer && window.blackBars) // newjk: the frame, not the window
-		tr.widthRatioCoef = ((float)(SCREEN_WIDTH * gls.captureHeight) / (float)(SCREEN_HEIGHT * gls.captureWidth));
-	else if (cl_ratioFix->integer)
-		tr.widthRatioCoef = ((float)(SCREEN_WIDTH * gls.windowHeight) / (float)(SCREEN_HEIGHT * gls.windowWidth));
+	// newjk: the frame, not the window
+	const bool frame = window.blackBars || vk.captureTarget.active;
+	int width = frame ? gls.captureWidth : gls.windowWidth;
+	int height = frame ? gls.captureHeight : gls.windowHeight;
+
+	// always on when wide: judged by the size the client sees
+	if (RatioFixInEffect(0, glConfig.vidWidth, glConfig.vidHeight)) {
+		tr.ratioFix = 1;
+		width = glConfig.vidWidth;
+		height = glConfig.vidHeight;
+	}
+	else
+		tr.ratioFix = cl_ratioFix->integer;
+
+	if (tr.ratioFix)
+		tr.widthRatioCoef = ((float)(SCREEN_WIDTH * height) / (float)(SCREEN_HEIGHT * width));
 	else
 		tr.widthRatioCoef = 1.0f;
 

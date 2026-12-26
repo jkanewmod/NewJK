@@ -35,6 +35,11 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // 11: capture target, frame grab, present control
 #define	REF_API_VERSION 11
 
+// the cl_ratioFix in effect: always 1 at about 21:9 and wider, whatever the cvar says
+static inline int RatioFixInEffect( int cvarValue, int width, int height ) {
+	return ( SCREEN_WIDTH * height <= 0.6f * SCREEN_HEIGHT * width ) ? 1 : cvarValue;
+}
+
 //
 // these are the functions exported by the refresh module
 //

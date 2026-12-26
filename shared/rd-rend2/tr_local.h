@@ -2818,6 +2818,7 @@ typedef struct trGlobals_s {
 	float					distanceCull, distanceCullSquared; //rwwRMG - added
 
     float					widthRatioCoef;
+    int						ratioFix;				// RatioFixInEffect
 
 	// Specific to Jedi Academy
 	int						numBSPModels;

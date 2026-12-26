@@ -515,6 +515,7 @@ extern	cvar_t	*cl_topLeftFont;
 
 extern	cvar_t	*r_potato;
 extern	cvar_t	*cl_ratioFix;
+#define CL_RatioFix() RatioFixInEffect( cl_ratioFix->integer, cls.glconfig.vidWidth, cls.glconfig.vidHeight )
 
 extern	cvar_t	*cl_fixSimultaneousInputs;
 extern	cvar_t	*ui_forceAlignment;

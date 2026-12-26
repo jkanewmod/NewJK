@@ -290,7 +290,8 @@ void RE_SetLightStyle(int style, int color);
 void RE_GetBModelVerts( int bmodelIndex, vec3_t *verts, vec3_t normal );
 
 void R_Set2DRatio(void) {
-	if (cl_ratioFix->integer)
+	tr.ratioFix = RatioFixInEffect(cl_ratioFix->integer, glConfig.vidWidth, glConfig.vidHeight);
+	if (tr.ratioFix)
 		tr.widthRatioCoef = ((float)(SCREEN_WIDTH * glConfig.vidHeight) / (float)(SCREEN_HEIGHT * glConfig.vidWidth));
 	else
 		tr.widthRatioCoef = 1.0f;

@@ -1075,6 +1075,7 @@ typedef struct trGlobals_s {
 	float					distanceCull;
 
 	float					widthRatioCoef;
+	int						ratioFix;				// RatioFixInEffect
 } trGlobals_t;
 
 struct glconfigExt_t
@@ -1257,6 +1258,7 @@ extern	cvar_t	*r_marksOnTriangleMeshes;
 
 extern	cvar_t	*r_aspectCorrectFonts;
 extern	cvar_t	*cl_ratioFix;
+void	R_Set2DRatio( void );
 
 extern	cvar_t	*r_cullDistanceOverride;
 

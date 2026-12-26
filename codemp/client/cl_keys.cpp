@@ -448,7 +448,7 @@ void Field_VariableSizeDraw( field_t *edit, int x, int y, int width, int size, q
 		SCR_DrawSmallStringExt( x, y, str, color, qfalse, noColorEscape );
 	} else {
 		// draw big string with drop shadow
-		if (cl_ratioFix->integer == 1)
+		if (CL_RatioFix() == 1)
 			SCR_DrawStringExt2(x*cls.widthRatioCoef, y, BIGCHAR_WIDTH*cls.widthRatioCoef, BIGCHAR_HEIGHT, str, colorWhite, qfalse, qfalse);
 		else
 			SCR_DrawBigString( x, y, str, 1.0, noColorEscape );
@@ -473,7 +473,7 @@ void Field_VariableSizeDraw( field_t *edit, int x, int y, int width, int size, q
 		} else {
 			str[0] = cursorChar;
 			str[1] = 0;
-			if (cl_ratioFix->integer)
+			if (CL_RatioFix())
 				SCR_DrawStringExt2((x + (edit->cursor - prestep - i)*BIGCHAR_WIDTH)*cls.widthRatioCoef, y, BIGCHAR_WIDTH*cls.widthRatioCoef, BIGCHAR_HEIGHT, str, colorWhite, qfalse, qfalse);
 			else
 				SCR_DrawBigString( x + ( edit->cursor - prestep - i ) * size, y, str, 1.0, qfalse );

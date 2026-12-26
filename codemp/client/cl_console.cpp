@@ -828,10 +828,11 @@ void Con_DrawNotify(void)
 		const int lineH = re->Font_HeightPixels(chatFont, fontSize);
 		const int linePad = 2;
 		const int linePitch = lineH + linePad;
-		const int leftPad = 64;
-		const int rightPad = 64;
-		const int maxPix = SCREEN_WIDTH - leftPad - rightPad;
-		const int textMaxPix = maxPix - 28;
+		// no wider than on a 16:9 screen
+		const float wide = cls.widthRatioCoef <= 0.6f ? cls.widthRatioCoef / 0.75f : 1.0f;
+		const float maxPix = (SCREEN_WIDTH - 128) * wide;
+		const float leftPad = (SCREEN_WIDTH - maxPix) / 2;
+		const float textMaxPix = maxPix - 28 * wide;
 
 		// prompt line
 		const int digitsRemaining = Com_Clampi(0, 149, 149 - ChatStrLen());
@@ -918,7 +919,7 @@ void Con_DrawNotify(void)
 		// background box
 		float bgCol[4] = { 0.25f, 0.25f, 0.25f, 0.5f };
 		re->SetColor(bgCol);
-		re->DrawStretchPic(leftPad - 4, v, maxPix - 16, bgLines * lineH + (bgLines - 1) * linePad + 8, 0, 0, 0, 0, cls.whiteShader);
+		re->DrawStretchPic(leftPad - 4 * wide, v, maxPix - 16 * wide, bgLines * lineH + (bgLines - 1) * linePad + 8, 0, 0, 0, 0, cls.whiteShader);
 		re->SetColor(NULL);
 
 		// prompt text
@@ -998,7 +999,7 @@ void Con_DrawNotify(void)
 			}
 
 			float correctX = -2;
-			if (cl_ratioFix->integer)
+			if (CL_RatioFix())
 				correctX *= cls.widthRatioCoef;
 			re->Font_DrawString_Float(leftPad + caretX + correctX, caretY, gStr, colorWhite, chatFont, -1, fontSize);
 		}
