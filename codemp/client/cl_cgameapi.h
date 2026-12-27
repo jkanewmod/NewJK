@@ -37,7 +37,7 @@ void			CGVM_G2Trace				( void );
 void			CGVM_G2Mark					( void );
 int				CGVM_RagCallback			( int callType );
 qboolean		CGVM_IncomingConsoleCommand	( void );
-qboolean		CGVM_NoUseableForce			( void );
+int				CGVM_NoUseableForce			( void );
 void			CGVM_GetOrigin				( int entID, vec3_t out );
 void			CGVM_GetAngles				( int entID, vec3_t out );
 trajectory_t *	CGVM_GetOriginTrajectory	( int entID );

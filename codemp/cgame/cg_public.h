@@ -518,7 +518,7 @@ typedef enum cgameExportLegacy_e {
 	CG_G2MARK,
 	CG_RAG_CALLBACK,
 	CG_INCOMING_CONSOLE_COMMAND,
-	CG_GET_USEABLE_FORCE,
+	CG_GET_USEABLE_FORCE,		// 0: force, or item while +use is held; 1: item; 2: always force
 	CG_GET_ORIGIN,
 	CG_GET_ANGLES,
 	CG_GET_ORIGIN_TRAJECTORY,

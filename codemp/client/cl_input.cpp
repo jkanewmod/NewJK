@@ -1321,11 +1321,11 @@ void CL_MouseMove( usercmd_t *cmd ) {
 		cmd->forwardmove = ClampChar( cmd->forwardmove - m_forward->value * my );
 }
 
-qboolean CL_NoUseableForce(void)
+int CL_NoUseableForce(void)
 {
 	if (!cls.cgameStarted)
 	{ //ahh, no cgame loaded
-		return qfalse;
+		return 0;
 	}
 
 	return CGVM_NoUseableForce();
@@ -1353,7 +1353,8 @@ void CL_CmdButtons( usercmd_t *cmd ) {
 
 	if (cmd->buttons & BUTTON_FORCEPOWER)
 	{ //check for transferring a use force to a use inventory...
-		if ((cmd->buttons & BUTTON_USE) || CL_NoUseableForce())
+		const int noForce = CL_NoUseableForce();
+		if (noForce == 1 || (!noForce && (cmd->buttons & BUTTON_USE)))
 		{ //it's pushed, remap it!
 			cmd->buttons &= ~BUTTON_FORCEPOWER;
 			cmd->buttons |= BUTTON_USE_HOLDABLE;

@@ -213,9 +213,9 @@ qboolean CGVM_IncomingConsoleCommand( void ) {
 	return cge->IncomingConsoleCommand();
 }
 
-qboolean CGVM_NoUseableForce( void ) {
+int CGVM_NoUseableForce( void ) {
 	if ( cgvm->isLegacy ) {
-		return (qboolean)VM_Call( cgvm, CG_GET_USEABLE_FORCE );
+		return VM_Call( cgvm, CG_GET_USEABLE_FORCE );
 	}
 	VMSwap v( cgvm );
 
