@@ -464,7 +464,7 @@ typedef enum cgameImportLegacy_e {
 	CG_DEMO_FINDSNAPSHOT,		// ( int serverTime, int mode ) -> serverTime of the match, or -1
 	CG_DEMO_GETSNAPSHOT,		// ( int serverTime, snapshot_t *out ) -> qboolean; exact time only
 	CG_DEMO_COMMANDS,			// ( demoApiCmdCursor_t *cursor ) -> qboolean; tokenized for CG_Argv
-	CG_DEMO_SETTIMEFRACTION,	// ( float g2Fraction, float fxFraction )
+	CG_DEMO_SETTIMEFRACTION,	// ( float g2Fraction, float fxFraction, int sceneTime )
 	CG_DEMO_LEVELSTARTS,		// ( int first, demoApiLevelStart_t *out, int max ) -> count
 	CG_DEMO_FRAMECLOCK,			// ( demoApiClock_t *out ) -> qboolean
 

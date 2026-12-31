@@ -611,7 +611,7 @@ const char *CL_RendererLibrary( void );
 #define CL_RENDERER_CHECKED_CVAR "cl_haveCheckedRenderer"
 qboolean CL_RequestRenderer( const char *name );
 int  CL_DemoApiCommands( demoApiCmdCursor_t *c );
-void CL_DemoApiSetTimeFraction( float g2Frac, float fxFrac );
+void CL_DemoApiSetTimeFraction( float g2Frac, float fxFrac, int sceneTime );
 
 // the demo file scanner -- cg_demoscan.h; implemented in cl_demoscan.cpp
 struct demoScanRequest_s;
@@ -635,6 +635,7 @@ void CL_DemoPack_Write( int seq, const byte *data, int len, qboolean gamestateRe
 int  CL_DemoScan_WaitJob( int jobId, demoScanResultHeader_t *out, int tries );
 #endif
 extern float cl_demoFxTimeFrac;
+extern int cl_demoSceneTime;
 void CL_DemoNoteGamestateParsed( void );
 void CL_ReadDemoMessage( void );
 

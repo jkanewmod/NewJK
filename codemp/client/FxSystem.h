@@ -69,6 +69,7 @@ public:
 
 	void	ReInit(refdef_t* pRefdef);
 	void	AdjustTime( int time );
+	float	ShaderTimeShift() const;	// seconds from the effect clock to the scene's
 
 	// These functions are wrapped and used by the fx system in case it makes things a bit more portable
 	void	Print( const char *msg, ... );
@@ -187,6 +188,20 @@ public:
 
 		assert(!ent || ent->renderfx >= 0);
 #endif
+		// growing lightning carries its end time in axis[0][2], in ms
+		const bool grows = ent && ent->reType == RT_ELECTRICITY && ( ent->renderfx & RF_GROW );
+		const float shift = ( ent && ( ent->shaderTime != 0.0f || grows ) ) ? ShaderTimeShift() : 0.0f;
+		if ( shift != 0.0f ) {
+			miniRefEntity_t shifted = *ent;
+			if ( shifted.shaderTime != 0.0f ) {
+				shifted.shaderTime += shift;
+			}
+			if ( grows ) {
+				shifted.axis[0][2] += shift * 1000.0f;
+			}
+			re->AddMiniRefEntityToScene( &shifted );
+			return;
+		}
 		re->AddMiniRefEntityToScene( ent );
 	}
 	inline	void	AddLightToScene( vec3_t org, float radius, float red, float green, float blue )

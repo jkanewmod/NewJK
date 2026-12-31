@@ -709,6 +709,7 @@ void CL_DemoApiDetach( void ) {
 	demoApiAttached = qfalse;
 	Cvar_SetValue( "cl_demoTimeFrac", 0.0f );
 	cl_demoFxTimeFrac = 0.0f;
+	cl_demoSceneTime = 0;
 }
 
 qboolean CL_DemoApiSetClientTime( void ) {
@@ -748,10 +749,12 @@ qboolean CL_DemoApiGetGameState( gameState_t *gs ) {
 }
 
 float cl_demoFxTimeFrac;
+int cl_demoSceneTime;
 
-void CL_DemoApiSetTimeFraction( float g2Frac, float fxFrac ) {
+void CL_DemoApiSetTimeFraction( float g2Frac, float fxFrac, int sceneTime ) {
 	if ( !clc.demoplaying ) {
 		g2Frac = fxFrac = 0.0f;	// never shifts a listen server's ghoul2
+		sceneTime = 0;
 	}
 	if ( !( g2Frac >= 0.0f && g2Frac < 1.0f ) ) {
 		g2Frac = 0.0f;
@@ -761,6 +764,7 @@ void CL_DemoApiSetTimeFraction( float g2Frac, float fxFrac ) {
 	}
 	demoApiTimeFrac = g2Frac;
 	cl_demoFxTimeFrac = fxFrac;
+	cl_demoSceneTime = sceneTime;
 	Cvar_SetValue( "cl_demoTimeFrac", g2Frac );
 }
 

@@ -121,6 +121,13 @@ void SFxHelper::AdjustTime( int frametime )
 }
 
 //------------------------------------------------------
+// in a demo the effect clock only runs forward, the scene's time also rewinds and seeks
+float SFxHelper::ShaderTimeShift() const
+{
+	return ( clc.demoplaying && cl_demoSceneTime ) ? ( cl_demoSceneTime - mTime ) * 0.001f : 0.0f;
+}
+
+//------------------------------------------------------
 void SFxHelper::CameraShake( vec3_t origin, float intensity, int radius, int time )
 {
 	TCGCameraShake	*data = (TCGCameraShake *)cl.mSharedMemory;

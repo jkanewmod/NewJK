@@ -1410,7 +1410,7 @@ intptr_t CL_CgameSystemCalls( intptr_t *args ) {
 		return CL_DemoApiCommands( (demoApiCmdCursor_t *)VMA(1) );
 
 	case CG_DEMO_SETTIMEFRACTION:
-		CL_DemoApiSetTimeFraction( VMF(1), VMF(2) );
+		CL_DemoApiSetTimeFraction( VMF(1), VMF(2), args[3] );
 		return 0;
 
 	case CG_KEY_GETKEY:
