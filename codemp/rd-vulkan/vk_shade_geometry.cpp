@@ -2716,11 +2716,12 @@ void RB_StageIteratorGeneric( void )
 			}
 		}
 	
+		// before any way out: the sky, shadows and beams bind their image without selecting a unit
+		vk_select_texture( 0 );
+
 		// reject this stage if it's not a glow stage but we are doing a glow pass.
 		if ( backEnd.isGlowPass && !pStage->glow )
 			continue;
-
-		vk_select_texture( 0 );
 
 		if ( r_lightmap->integer && pStage->bundle[1].isLightmap ) {
 			//vk_select_texture(0);
