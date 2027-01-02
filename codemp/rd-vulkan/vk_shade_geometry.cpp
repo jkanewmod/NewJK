@@ -2623,7 +2623,8 @@ void RB_StageIteratorGeneric( void )
 			resolves to. Plain (non-"!") fullbright is untouched: it tints while intentionally
 			keeping texture detail, so its overlays still belong.
 		*/
-		if ( stage > 0 && forceFullbrightWhiteShader )
+		// the glow pass goes on, for glow layers
+		if ( stage > 0 && forceFullbrightWhiteShader && !backEnd.isGlowPass )
 			break;
 
 #ifdef USE_VBO
@@ -2790,6 +2791,11 @@ void RB_StageIteratorGeneric( void )
 				for ( b = 0; b < pStage->numTexBundles && b < NUM_TEXTURE_BUNDLES; b++ )
 					ForceAlpha( (unsigned char *) tess.svars.colors[b], backEnd.currentEntity->e.shaderRGBA[3] );
 
+				// upload the faded colors, even where the stage shares the previous one's
+				if ( !tess.vbo_model )
+					for ( b = 0; b < pStage->numTexBundles && b < NUM_TEXTURE_BUNDLES; b++ )
+						tess_flags |= TESS_RGBA0 << b;
+
 				def.state_bits = GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA;
 				}
 				
@@ -2825,8 +2831,11 @@ void RB_StageIteratorGeneric( void )
 			if ( forceRGBGen && !(tess_flags & TESS_RGBA0) )
 			{
 				tess_flags |= TESS_RGBA0;
-				def.shader_type = !pStage->mtEnv ? TYPE_SINGLE_TEXTURE : 
-					( (def.shader_type >= TYPE_MULTI_TEXTURE_MUL2_IDENTITY) ? TYPE_MULTI_TEXTURE_MUL2 : TYPE_MULTI_TEXTURE_ADD2);
+				// an env mapped stage stays env mapped
+				const qboolean env = (qboolean)( ( pStage->tessFlags & TESS_ENV ) != 0 );
+				if ( !env || ( !vk_escape_colorless_pipeline( &def.shader_type ) && pStage->mtEnv ) )
+					def.shader_type = !pStage->mtEnv ? TYPE_SINGLE_TEXTURE : 
+						( (def.shader_type >= TYPE_MULTI_TEXTURE_MUL2_IDENTITY) ? TYPE_MULTI_TEXTURE_MUL2 : TYPE_MULTI_TEXTURE_ADD2);
 			}
 
 			if ( is_refraction ) 

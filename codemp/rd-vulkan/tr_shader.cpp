@@ -3426,6 +3426,10 @@ static const collapse_t collapse[] = {
 	{ -1 }
 };
 
+static qboolean IsEntityLit( colorGen_t rgbGen ) {
+	return (qboolean)( rgbGen == CGEN_LIGHTING_DIFFUSE || rgbGen == CGEN_LIGHTING_DIFFUSE_ENTITY );
+}
+
 /*
 ================
 CollapseMultitexture
@@ -3494,6 +3498,11 @@ static int CollapseMultitexture( unsigned int st0bits, shaderStage_t *st0, shade
 		return 0;
 	}
 
+	// model shaders light the merged result by the first bundle's rgbGen: both need entity light, or neither
+	if ( IsEntityLit( st0->bundle[0].rgbGen ) != IsEntityLit( st1->bundle[0].rgbGen ) ) {
+		return 0;
+	}
+
 	nonIdenticalColors = qfalse;
 
 	// make sure waveforms have identical parameters
@@ -3524,6 +3533,11 @@ static int CollapseMultitexture( unsigned int st0bits, shaderStage_t *st0, shade
 		&& firstStage && !st0->mtEnv && !nonIdenticalColors && !st0->glow && st1->glow )
 	{
 		st1->glow = st1->bundle[0].glow = false;
+	}
+
+	// model buffers only generate env coords for the first bundle (model shaders have no lightmap)
+	if ( shader.lightmapIndex[0] < 0 && st1->bundle[0].tcGen == TCGEN_ENVIRONMENT_MAPPED ) {
+		return 0;
 	}
 
 	if (nonIdenticalColors)
